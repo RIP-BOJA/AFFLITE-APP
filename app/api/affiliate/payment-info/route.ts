@@ -14,6 +14,17 @@ export async function POST(req: NextRequest) {
 
   const { payment_info } = await req.json();
 
+  if (!payment_info) {
+    return NextResponse.json(
+      { error: "بيانات الدفع مطلوبة" },
+      { status: 400 }
+    );
+  }
+
+  const normalizedInfo = Array.isArray(payment_info)
+    ? payment_info.slice(0, 3)
+    : [payment_info];
+
   const supabaseAdmin = createAdminClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -21,12 +32,12 @@ export async function POST(req: NextRequest) {
 
   const { error } = await supabaseAdmin
     .from("affiliates")
-    .update({ payment_info })
+    .update({ payment_info: normalizedInfo })
     .eq("id", user.id);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ success: true });
+  return NextResponse.json({ success: true, payment_info: normalizedInfo });
 }

@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { exportToCsv } from "@/lib/exportCsv";
 
-type PaymentInfo = {
+type PaymentMethodItem = {
   method: "instapay" | "wallet" | "bank";
   account_name: string;
   instapay_address?: string;
@@ -39,6 +39,8 @@ type PaymentInfo = {
   bank_account?: string;
 };
 
+type PaymentInfo = PaymentMethodItem[] | PaymentMethodItem | null;
+
 type Affiliate = {
   id: string;
   name: string;
@@ -46,7 +48,7 @@ type Affiliate = {
   discount_code: string;
   commission_rate: number;
   affiliate_link?: string | null;
-  payment_info?: PaymentInfo | null;
+  payment_info?: PaymentInfo;
 };
 
 type Order = {
@@ -96,6 +98,12 @@ type SortOption =
   | "comm_asc"
   | "sales_desc"
   | "sales_asc";
+
+function normalizePaymentMethods(info: PaymentInfo): PaymentMethodItem[] {
+  if (!info) return [];
+  if (Array.isArray(info)) return info.slice(0, 3);
+  return [info];
+}
 
 export default function AdminDashboard() {
   const router = useRouter();
@@ -269,6 +277,7 @@ export default function AdminDashboard() {
 
       return {
         ...aff,
+        paymentMethods: normalizePaymentMethods(aff.payment_info ?? null),
         usageCount: affOrders.length,
         ordersCount: deliveredOrders.length,
         pendingOrdersCount: pendingDeliveryOrders.length,
@@ -375,6 +384,7 @@ export default function AdminDashboard() {
 
     return {
       affiliate: currentAff,
+      paymentMethods: normalizePaymentMethods(currentAff.payment_info ?? null),
       orders: affOrders,
       bonuses: affBonuses,
       gifts: affGifts,
@@ -1001,12 +1011,13 @@ export default function AdminDashboard() {
                         >
                           <div className="font-bold text-indigo-700 group-hover:underline flex items-center gap-1.5">
                             {row.name}
-                            {row.payment_info && (
+                            {row.paymentMethods.length > 0 && (
                               <span
-                                title="بيانات الدفع مسجلة"
-                                className="text-emerald-600"
+                                title={`مسجل ${row.paymentMethods.length} وسيلة دفع`}
+                                className="text-emerald-600 inline-flex items-center gap-0.5 text-[11px] font-extrabold"
                               >
                                 <CreditCard className="w-3.5 h-3.5" />
+                                ({row.paymentMethods.length})
                               </span>
                             )}
                           </div>
@@ -1247,67 +1258,66 @@ export default function AdminDashboard() {
               </button>
             </div>
 
-            {/* بيانات استلام العمولة */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-              <div className="flex items-center gap-2 font-bold text-slate-800 mb-2">
+            {/* بيانات استلام العمولة (عرض كل الوسائل المسجلة حتى 3) */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center gap-2 font-bold text-slate-800">
                 <CreditCard className="w-4 h-4 text-emerald-600" />
-                <span>بيانات استلام العمولة المسجلة من المسوّق:</span>
+                <span>
+                  وسائل استلام العمولة المسجلة ({reportData.paymentMethods.length}/3):
+                </span>
               </div>
-              {reportData.affiliate.payment_info ? (
-                <div className="text-sm text-slate-700 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div>
-                    <span className="text-slate-400 text-xs">الطريقة: </span>
-                    <span className="font-bold">
-                      {reportData.affiliate.payment_info.method === "instapay"
-                        ? "InstaPay"
-                        : reportData.affiliate.payment_info.method === "wallet"
-                        ? "محفظة إلكترونية (Wallet Cash)"
-                        : "حساب بنكي"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 text-xs">
-                      اسم صاحب الحساب:{" "}
-                    </span>
-                    <span className="font-bold">
-                      {reportData.affiliate.payment_info.account_name}
-                    </span>
-                  </div>
-                  <div>
-                    {reportData.affiliate.payment_info.method ===
-                      "instapay" && (
-                      <>
-                        <span className="text-slate-400 text-xs">
-                          إنستاباي:{" "}
+              {reportData.paymentMethods.length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {reportData.paymentMethods.map((pm, idx) => (
+                    <div
+                      key={`${pm.method}-${idx}`}
+                      className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs space-y-1.5"
+                    >
+                      <div className="font-extrabold text-emerald-700">
+                        {pm.method === "instapay"
+                          ? "InstaPay"
+                          : pm.method === "wallet"
+                          ? "محفظة إلكترونية (Wallet Cash)"
+                          : "حساب بنكي"}
+                      </div>
+                      <div className="text-slate-700">
+                        <span className="text-slate-400">
+                          اسم صاحب الحساب:{" "}
                         </span>
-                        <span className="font-mono font-bold">
-                          {reportData.affiliate.payment_info.instapay_address}
-                        </span>
-                      </>
-                    )}
-                    {reportData.affiliate.payment_info.method === "wallet" && (
-                      <>
-                        <span className="text-slate-400 text-xs">
-                          رقم المحفظة:{" "}
-                        </span>
-                        <span className="font-mono font-bold">
-                          {reportData.affiliate.payment_info.wallet_phone}
-                        </span>
-                      </>
-                    )}
-                    {reportData.affiliate.payment_info.method === "bank" && (
-                      <>
-                        <span className="text-slate-400 text-xs">البنك: </span>
-                        <span className="font-bold">
-                          {reportData.affiliate.payment_info.bank_name}
-                        </span>{" "}
-                        —{" "}
-                        <span className="font-mono font-bold">
-                          {reportData.affiliate.payment_info.bank_account}
-                        </span>
-                      </>
-                    )}
-                  </div>
+                        <span className="font-bold">{pm.account_name}</span>
+                      </div>
+                      {pm.method === "instapay" && (
+                        <div className="text-slate-700">
+                          <span className="text-slate-400">إنستاباي: </span>
+                          <span className="font-mono font-bold" dir="ltr">
+                            {pm.instapay_address}
+                          </span>
+                        </div>
+                      )}
+                      {pm.method === "wallet" && (
+                        <div className="text-slate-700">
+                          <span className="text-slate-400">رقم المحفظة: </span>
+                          <span className="font-mono font-bold" dir="ltr">
+                            {pm.wallet_phone}
+                          </span>
+                        </div>
+                      )}
+                      {pm.method === "bank" && (
+                        <div className="text-slate-700 space-y-0.5">
+                          <div>
+                            <span className="text-slate-400">البنك: </span>
+                            <span className="font-bold">{pm.bank_name}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">الحساب: </span>
+                            <span className="font-mono font-bold" dir="ltr">
+                              {pm.bank_account}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <p className="text-xs text-slate-400">
