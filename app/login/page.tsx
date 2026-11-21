@@ -53,7 +53,7 @@ export default function LoginPage() {
               <Sparkles className="w-7 h-7 text-white" />
             </div>
             <h1 className="text-2xl font-extrabold text-slate-900">
-              بوابة شركاء التسويق
+              EZE-HEALTH
             </h1>
             <p className="text-sm text-slate-500 mt-1.5">
               سجّل دخولك لمتابعة مبيعاتك وأرباحك لحظياً

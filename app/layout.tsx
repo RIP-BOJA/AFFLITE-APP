@@ -9,7 +9,7 @@ const cairo = Cairo({
 });
 
 export const metadata: Metadata = {
-  title: "بوابة شركاء التسويق | Affiliate Dashboard",
+  title: "EZE-HEALTH | Affiliate Dashboard",
   description: "لوحة تحكم متابعة مبيعات وعمولات التسويق بالعمولة",
 };
 

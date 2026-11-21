@@ -19,6 +19,9 @@ import {
   Copy,
   Check,
   X,
+  Gift,
+  Eye,
+  Truck,
 } from "lucide-react";
 import { exportToCsv } from "@/lib/exportCsv";
 
@@ -43,12 +46,23 @@ type Order = {
   created_at: string;
 };
 
+type Bonus = {
+  id: string;
+  affiliate_id: string;
+  amount: number;
+  reason: string | null;
+  status: "unpaid" | "paid";
+  paid_at: string | null;
+  created_at: string;
+};
+
 export default function AdminDashboard() {
   const router = useRouter();
   const supabase = createClient();
 
   const [affiliates, setAffiliates] = useState<Affiliate[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [bonuses, setBonuses] = useState<Bonus[]>([]);
   const [selectedMonth, setSelectedMonth] = useState(() =>
     new Date().toISOString().slice(0, 7)
   );
@@ -75,13 +89,21 @@ export default function AdminDashboard() {
   } | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // نافذة تقرير المسوّق + البونص
+  const [reportAffiliate, setReportAffiliate] = useState<Affiliate | null>(
+    null
+  );
+  const [bonusForm, setBonusForm] = useState({ amount: "", reason: "" });
+  const [savingBonus, setSavingBonus] = useState(false);
+  const [payingBonusId, setPayingBonusId] = useState<string | null>(null);
+
   const fetchAll = useCallback(async () => {
     const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return router.push("/login");
 
-    const [{ data: affs }, { data: ords }] = await Promise.all([
+    const [{ data: affs }, { data: ords }, bonusRes] = await Promise.all([
       supabase
         .from("affiliates")
         .select("*")
@@ -91,10 +113,14 @@ export default function AdminDashboard() {
         .from("affiliate_orders")
         .select("*")
         .order("created_at", { ascending: false }),
+      fetch("/api/admin/bonuses")
+        .then((r) => r.json())
+        .catch(() => ({ bonuses: [] })),
     ]);
 
     setAffiliates((affs as Affiliate[]) || []);
     setOrders((ords as Order[]) || []);
+    setBonuses((bonusRes.bonuses as Bonus[]) || []);
     setLoading(false);
   }, [router, supabase]);
 
@@ -102,6 +128,7 @@ export default function AdminDashboard() {
     fetchAll();
   }, [fetchAll]);
 
+  // أوردرات الشهر (بدون الملغي والمرتجع)
   const monthOrders = useMemo(
     () =>
       orders.filter(
@@ -113,42 +140,166 @@ export default function AdminDashboard() {
     [orders, selectedMonth]
   );
 
+  // بونصات الشهر
+  const monthBonuses = useMemo(
+    () => bonuses.filter((b) => b.created_at.startsWith(selectedMonth)),
+    [bonuses, selectedMonth]
+  );
+
   const summary = useMemo(() => {
     return affiliates.map((aff) => {
       const affOrders = monthOrders.filter((o) => o.affiliate_id === aff.id);
-      const totalSales = affOrders.reduce(
+      const deliveredOrders = affOrders.filter((o) => o.status === "paid");
+      const pendingDeliveryOrders = affOrders.filter(
+        (o) => o.status === "pending"
+      );
+
+      const totalSales = deliveredOrders.reduce(
         (s, o) => s + Number(o.total_price),
         0
       );
-      const totalCommission = affOrders.reduce(
+      const totalCommission = deliveredOrders.reduce(
         (s, o) => s + Number(o.commission_amount),
         0
       );
-      const unpaidCommission = affOrders
+      const unpaidCommission = deliveredOrders
         .filter((o) => o.payout_status === "unpaid")
         .reduce((s, o) => s + Number(o.commission_amount), 0);
 
+      const affBonuses = monthBonuses.filter((b) => b.affiliate_id === aff.id);
+      const unpaidBonuses = affBonuses
+        .filter((b) => b.status === "unpaid")
+        .reduce((s, b) => s + Number(b.amount), 0);
+      const paidBonuses = affBonuses
+        .filter((b) => b.status === "paid")
+        .reduce((s, b) => s + Number(b.amount), 0);
+
       return {
         ...aff,
-        ordersCount: affOrders.length,
+        ordersCount: deliveredOrders.length,
+        pendingOrdersCount: pendingDeliveryOrders.length,
         totalSales,
         totalCommission,
         unpaidCommission,
-        isFullyPaid: affOrders.length > 0 && unpaidCommission === 0,
+        unpaidBonuses,
+        paidBonuses,
+        totalBonuses: unpaidBonuses + paidBonuses,
+        isFullyPaid: deliveredOrders.length > 0 && unpaidCommission === 0,
       };
     });
-  }, [affiliates, monthOrders]);
+  }, [affiliates, monthOrders, monthBonuses]);
 
   const totals = useMemo(() => {
     return {
       sales: summary.reduce((s, r) => s + r.totalSales, 0),
-      unpaid: summary.reduce((s, r) => s + r.unpaidCommission, 0),
+      unpaid: summary.reduce(
+        (s, r) => s + r.unpaidCommission + r.unpaidBonuses,
+        0
+      ),
       paid: summary.reduce(
-        (s, r) => s + (r.totalCommission - r.unpaidCommission),
+        (s, r) => s + (r.totalCommission - r.unpaidCommission) + r.paidBonuses,
         0
       ),
     };
   }, [summary]);
+
+  // بيانات التقرير التفصيلي للمسوّق المختار
+  const reportData = useMemo(() => {
+    if (!reportAffiliate) return null;
+    const affOrders = orders.filter(
+      (o) =>
+        o.affiliate_id === reportAffiliate.id &&
+        o.created_at.startsWith(selectedMonth)
+    );
+    const affBonuses = monthBonuses.filter(
+      (b) => b.affiliate_id === reportAffiliate.id
+    );
+
+    const delivered = affOrders.filter((o) => o.status === "paid");
+    const inTransit = affOrders.filter((o) => o.status === "pending");
+
+    const paidComm = delivered
+      .filter((o) => o.payout_status === "paid")
+      .reduce((s, o) => s + Number(o.commission_amount), 0);
+    const unpaidComm = delivered
+      .filter((o) => o.payout_status === "unpaid")
+      .reduce((s, o) => s + Number(o.commission_amount), 0);
+    const pendingComm = inTransit.reduce(
+      (s, o) => s + Number(o.commission_amount),
+      0
+    );
+
+    const paidBonus = affBonuses
+      .filter((b) => b.status === "paid")
+      .reduce((s, b) => s + Number(b.amount), 0);
+    const unpaidBonus = affBonuses
+      .filter((b) => b.status === "unpaid")
+      .reduce((s, b) => s + Number(b.amount), 0);
+
+    return {
+      orders: affOrders,
+      bonuses: affBonuses,
+      deliveredCount: delivered.length,
+      inTransitCount: inTransit.length,
+      totalPaid: paidComm + paidBonus,
+      totalUnpaid: unpaidComm + unpaidBonus,
+      pendingComm,
+    };
+  }, [reportAffiliate, orders, monthBonuses, selectedMonth]);
+
+  // إضافة بونص
+  async function handleAddBonus(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reportAffiliate || !bonusForm.amount) return;
+    setSavingBonus(true);
+    try {
+      const res = await fetch("/api/admin/bonuses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          affiliate_id: reportAffiliate.id,
+          amount: Number(bonusForm.amount),
+          reason: bonusForm.reason,
+        }),
+      });
+      if (res.ok) {
+        setBonusForm({ amount: "", reason: "" });
+        await fetchAll();
+      } else {
+        alert("حدث خطأ أثناء إضافة البونص");
+      }
+    } finally {
+      setSavingBonus(false);
+    }
+  }
+
+  // تأكيد دفع بونص
+  async function handlePayBonus(bonusId: string) {
+    if (!confirm("هل أنت متأكد من تأكيد دفع هذا البونص؟")) return;
+    setPayingBonusId(bonusId);
+    try {
+      const res = await fetch("/api/admin/bonuses", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: bonusId }),
+      });
+      if (res.ok) await fetchAll();
+      else alert("حدث خطأ أثناء تحديث البونص");
+    } finally {
+      setPayingBonusId(null);
+    }
+  }
+
+  // حذف بونص
+  async function handleDeleteBonus(bonusId: string) {
+    if (!confirm("هل تريد حذف هذا البونص؟")) return;
+    const res = await fetch("/api/admin/bonuses", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: bonusId }),
+    });
+    if (res.ok) await fetchAll();
+  }
 
   // استيراد مسوّقين من ملف CSV
   async function handleImportCsv(e: React.ChangeEvent<HTMLInputElement>) {
@@ -201,7 +352,6 @@ export default function AdminDashboard() {
     }
   }
 
-  // فتح نافذة الإضافة أو التعديل
   function openAddModal() {
     setEditing(null);
     setForm({ name: "", email: "", discount_code: "", commission_rate: "10" });
@@ -219,7 +369,6 @@ export default function AdminDashboard() {
     setModalOpen(true);
   }
 
-  // حفظ الإضافة أو التعديل
   async function handleSaveAffiliate(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -258,7 +407,6 @@ export default function AdminDashboard() {
     }
   }
 
-  // حذف مسوّق
   async function handleDelete(aff: Affiliate) {
     if (
       !confirm(
@@ -315,10 +463,13 @@ export default function AdminDashboard() {
       "البريد الإلكتروني",
       "كود الخصم",
       "نسبة العمولة %",
-      "عدد الطلبات",
+      "طلبات تم تسليمها",
+      "طلبات قيد الشحن",
       "إجمالي المبيعات",
       "إجمالي العمولة",
-      "المتبقي للدفع",
+      "إجمالي البونص",
+      "المتبقي للدفع (عمولات)",
+      "المتبقي للدفع (بونص)",
     ];
     const rows = summary.map((s) => [
       s.name,
@@ -326,9 +477,12 @@ export default function AdminDashboard() {
       s.discount_code,
       s.commission_rate,
       s.ordersCount,
+      s.pendingOrdersCount,
       s.totalSales,
       s.totalCommission,
+      s.totalBonuses,
       s.unpaidCommission,
+      s.unpaidBonuses,
     ]);
     exportToCsv(`affiliates-summary-${selectedMonth}`, headers, rows);
   }
@@ -343,7 +497,7 @@ export default function AdminDashboard() {
       "المنتجات",
       "مبلغ الطلب",
       "العمولة",
-      "حالة الطلب",
+      "حالة التوصيل",
       "حالة الصرف",
     ];
     const rows = monthOrders.map((o) => {
@@ -359,7 +513,7 @@ export default function AdminDashboard() {
         products,
         o.total_price,
         o.commission_amount,
-        o.status,
+        o.status === "paid" ? "تم التسليم" : "قيد التوصيل",
         o.payout_status === "paid" ? "تم الدفع" : "لم يتم الدفع",
       ];
     });
@@ -380,7 +534,7 @@ export default function AdminDashboard() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div>
             <h1 className="text-lg font-extrabold text-slate-900">
-              لوحة إدارة العمولات (Admin)
+              لوحة إدارة EZE-HEALTH (Admin)
             </h1>
           </div>
 
@@ -415,7 +569,7 @@ export default function AdminDashboard() {
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm font-medium text-slate-500">
-                إجمالي مبيعات الشهر
+                إجمالي المبيعات المسلمة (بوستا)
               </span>
               <DollarSign className="w-5 h-5 text-indigo-600" />
             </div>
@@ -428,7 +582,7 @@ export default function AdminDashboard() {
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm font-medium text-slate-500">
-                عمولات مستحقة للدفع
+                مستحقات للدفع (عمولات + بونص)
               </span>
               <Clock className="w-5 h-5 text-amber-600" />
             </div>
@@ -441,7 +595,7 @@ export default function AdminDashboard() {
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm font-medium text-slate-500">
-                عمولات تم صرفها
+                إجمالي ما تم صرفه (عمولات + بونص)
               </span>
               <CheckCircle2 className="w-5 h-5 text-emerald-600" />
             </div>
@@ -488,7 +642,7 @@ export default function AdminDashboard() {
                 className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-xl text-xs font-bold transition"
               >
                 <Download className="w-4 h-4" />
-                تصدير ملخص المسوّقين (CSV)
+                تصدير الملخص (CSV)
               </button>
 
               <button
@@ -496,7 +650,7 @@ export default function AdminDashboard() {
                 className="flex items-center gap-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-4 py-2 rounded-xl text-xs font-bold transition"
               >
                 <FileSpreadsheet className="w-4 h-4" />
-                تصدير تفاصيل الطلبات (CSV)
+                تصدير الطلبات (CSV)
               </button>
             </div>
           </div>
@@ -505,12 +659,13 @@ export default function AdminDashboard() {
             <table className="w-full text-sm text-right">
               <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                 <tr>
-                  <th className="p-4 font-semibold">المسوّق</th>
+                  <th className="p-4 font-semibold">المسوّق (اضغط للتقرير)</th>
                   <th className="p-4 font-semibold">الكود</th>
                   <th className="p-4 font-semibold">النسبة</th>
                   <th className="p-4 font-semibold">الطلبات</th>
-                  <th className="p-4 font-semibold">إجمالي المبيعات</th>
-                  <th className="p-4 font-semibold">إجمالي العمولة</th>
+                  <th className="p-4 font-semibold">المبيعات المسلمة</th>
+                  <th className="p-4 font-semibold">العمولة</th>
+                  <th className="p-4 font-semibold">البونص</th>
                   <th className="p-4 font-semibold">المتبقي للدفع</th>
                   <th className="p-4 font-semibold">الصرف</th>
                   <th className="p-4 font-semibold">إدارة</th>
@@ -520,11 +675,11 @@ export default function AdminDashboard() {
                 {summary.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={10}
                       className="p-8 text-center text-slate-400 font-medium"
                     >
-                      لا يوجد مسوّقين بعد — اضغط "إضافة مسوّق جديد" أو "استيراد
-                      مسوّقين (CSV)"
+                      لا يوجد مسوّقين بعد — اضغط «إضافة مسوّق جديد» أو «استيراد
+                      مسوّقين (CSV)»
                     </td>
                   </tr>
                 ) : (
@@ -534,12 +689,17 @@ export default function AdminDashboard() {
                       className="hover:bg-slate-50/70 transition"
                     >
                       <td className="p-4">
-                        <div className="font-bold text-slate-900">
-                          {row.name}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {row.email}
-                        </div>
+                        <button
+                          onClick={() => setReportAffiliate(row)}
+                          className="text-right group"
+                        >
+                          <div className="font-bold text-indigo-700 group-hover:underline">
+                            {row.name}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {row.email}
+                          </div>
+                        </button>
                       </td>
                       <td className="p-4">
                         <span className="px-2.5 py-1 bg-slate-100 rounded-lg font-mono font-bold text-xs text-slate-800">
@@ -549,15 +709,33 @@ export default function AdminDashboard() {
                       <td className="p-4 font-bold text-indigo-600">
                         {row.commission_rate}%
                       </td>
-                      <td className="p-4 font-semibold">{row.ordersCount}</td>
+                      <td className="p-4">
+                        <div className="font-semibold text-slate-900">
+                          {row.ordersCount} مسلّم
+                        </div>
+                        {row.pendingOrdersCount > 0 && (
+                          <div className="text-xs text-amber-600 flex items-center gap-1">
+                            <Truck className="w-3 h-3" />
+                            {row.pendingOrdersCount} قيد الشحن
+                          </div>
+                        )}
+                      </td>
                       <td className="p-4 font-semibold">
                         {row.totalSales.toLocaleString()} ج.م
                       </td>
                       <td className="p-4 font-bold text-slate-900">
                         {row.totalCommission.toLocaleString()} ج.م
                       </td>
+                      <td className="p-4 font-bold text-purple-600">
+                        {row.totalBonuses > 0
+                          ? `${row.totalBonuses.toLocaleString()} ج.م`
+                          : "—"}
+                      </td>
                       <td className="p-4 font-extrabold text-amber-600">
-                        {row.unpaidCommission.toLocaleString()} ج.م
+                        {(
+                          row.unpaidCommission + row.unpaidBonuses
+                        ).toLocaleString()}{" "}
+                        ج.م
                       </td>
                       <td className="p-4">
                         {row.unpaidCommission > 0 ? (
@@ -570,11 +748,11 @@ export default function AdminDashboard() {
                                 row.unpaidCommission
                               )
                             }
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50"
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50"
                           >
                             {payingId === row.id
                               ? "جاري الحفظ..."
-                              : "تأكيد الدفع"}
+                              : "صرف العمولة"}
                           </button>
                         ) : row.isFullyPaid ? (
                           <span className="inline-flex items-center gap-1 text-emerald-600 text-xs font-bold">
@@ -588,6 +766,13 @@ export default function AdminDashboard() {
                       </td>
                       <td className="p-4">
                         <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => setReportAffiliate(row)}
+                            className="p-1.5 text-slate-500 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition"
+                            title="تقرير المسوّق والبونص"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
                           <button
                             onClick={() => openEditModal(row)}
                             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
@@ -612,6 +797,233 @@ export default function AdminDashboard() {
           </div>
         </div>
       </main>
+
+      {/* نافذة التقرير الكامل للمسوّق + إدارة البونص */}
+      {reportAffiliate && reportData && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+              <div>
+                <h3 className="text-xl font-extrabold text-slate-900">
+                  تقرير المسوّق: {reportAffiliate.name}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  كود الخصم:{" "}
+                  <span className="font-mono font-bold">
+                    {reportAffiliate.discount_code}
+                  </span>{" "}
+                  — شهر {selectedMonth}
+                </p>
+              </div>
+              <button
+                onClick={() => setReportAffiliate(null)}
+                className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* كروت ملخص المسوّق */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <span className="text-xs text-slate-500">أوردرات الشهر</span>
+                <p className="text-lg font-extrabold text-slate-900 mt-1">
+                  {reportData.deliveredCount} مسلّم
+                </p>
+                <span className="text-xs text-amber-600">
+                  {reportData.inTransitCount} قيد الشحن
+                </span>
+              </div>
+              <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
+                <span className="text-xs text-emerald-700">
+                  تم دفعه (عمولات + بونص)
+                </span>
+                <p className="text-lg font-extrabold text-emerald-700 mt-1">
+                  {reportData.totalPaid.toLocaleString()} ج.م
+                </p>
+              </div>
+              <div className="bg-amber-50 p-4 rounded-xl border border-amber-200">
+                <span className="text-xs text-amber-700">
+                  مستحق للدفع الآن
+                </span>
+                <p className="text-lg font-extrabold text-amber-700 mt-1">
+                  {reportData.totalUnpaid.toLocaleString()} ج.م
+                </p>
+              </div>
+              <div className="bg-indigo-50 p-4 rounded-xl border border-indigo-200">
+                <span className="text-xs text-indigo-700">
+                  عمولات معلّقة (في الشحن)
+                </span>
+                <p className="text-lg font-extrabold text-indigo-700 mt-1">
+                  {reportData.pendingComm.toLocaleString()} ج.م
+                </p>
+              </div>
+            </div>
+
+            {/* قسم البونص */}
+            <div className="bg-purple-50/60 border border-purple-200 rounded-2xl p-4 space-y-4">
+              <div className="flex items-center gap-2 font-bold text-purple-900">
+                <Gift className="w-5 h-5 text-purple-600" />
+                <h4>إدارة البونص للمسوّق</h4>
+              </div>
+
+              <form onSubmit={handleAddBonus} className="flex flex-wrap gap-2">
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="any"
+                  placeholder="مبلغ البونص (ج.م)"
+                  value={bonusForm.amount}
+                  onChange={(e) =>
+                    setBonusForm({ ...bonusForm, amount: e.target.value })
+                  }
+                  className="w-40 bg-white border border-purple-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-purple-500"
+                />
+                <input
+                  type="text"
+                  placeholder="السبب (مثلاً: تحقيق تارجت الشهر)"
+                  value={bonusForm.reason}
+                  onChange={(e) =>
+                    setBonusForm({ ...bonusForm, reason: e.target.value })
+                  }
+                  className="flex-1 min-w-[200px] bg-white border border-purple-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-purple-500"
+                />
+                <button
+                  disabled={savingBonus}
+                  className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-xl text-sm font-bold transition disabled:opacity-50"
+                >
+                  {savingBonus ? "جاري الإضافة..." : "+ إضافة بونص"}
+                </button>
+              </form>
+
+              {reportData.bonuses.length > 0 && (
+                <div className="space-y-2">
+                  {reportData.bonuses.map((b) => (
+                    <div
+                      key={b.id}
+                      className="bg-white p-3 rounded-xl border border-purple-100 flex items-center justify-between gap-3 text-sm"
+                    >
+                      <div>
+                        <span className="font-extrabold text-purple-700">
+                          {Number(b.amount).toLocaleString()} ج.م
+                        </span>
+                        <span className="text-slate-600 mx-2">
+                          • {b.reason}
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          ({new Date(b.created_at).toLocaleDateString("ar-EG")})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {b.status === "unpaid" ? (
+                          <button
+                            disabled={payingBonusId === b.id}
+                            onClick={() => handlePayBonus(b.id)}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1 rounded-lg text-xs font-bold"
+                          >
+                            {payingBonusId === b.id ? "..." : "تأكيد الدفع"}
+                          </button>
+                        ) : (
+                          <span className="text-emerald-600 text-xs font-bold flex items-center gap-1">
+                            <CheckCircle2 className="w-4 h-4" /> تم الدفع
+                          </span>
+                        )}
+                        <button
+                          onClick={() => handleDeleteBonus(b.id)}
+                          className="p-1 text-slate-400 hover:text-rose-600"
+                          title="حذف البونص"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* جدول أوردرات المسوّق خلال الشهر */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-slate-900">
+                أوردرات المسوّق خلال شهر {selectedMonth} (
+                {reportData.orders.length})
+              </h4>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="p-3">رقم الطلب</th>
+                      <th className="p-3">التاريخ</th>
+                      <th className="p-3">قيمة الطلب</th>
+                      <th className="p-3">العمولة</th>
+                      <th className="p-3">حالة الشحن (بوستا)</th>
+                      <th className="p-3">حالة الصرف</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {reportData.orders.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="p-6 text-center text-slate-400"
+                        >
+                          لا توجد أوردرات في هذا الشهر
+                        </td>
+                      </tr>
+                    ) : (
+                      reportData.orders.map((o) => (
+                        <tr key={o.id}>
+                          <td className="p-3 font-mono font-bold">
+                            {o.order_number}
+                          </td>
+                          <td className="p-3 text-slate-500">
+                            {new Date(o.created_at).toLocaleDateString("ar-EG")}
+                          </td>
+                          <td className="p-3 font-semibold">
+                            {Number(o.total_price).toLocaleString()} ج.م
+                          </td>
+                          <td className="p-3 font-bold text-indigo-700">
+                            {Number(o.commission_amount).toLocaleString()} ج.م
+                          </td>
+                          <td className="p-3">
+                            {o.status === "paid" ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">
+                                تم التسليم
+                              </span>
+                            ) : o.status === "pending" ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">
+                                قيد التوصيل
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">
+                                ملغي / مرتجع
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            {o.status !== "paid" ? (
+                              <span className="text-slate-400">—</span>
+                            ) : o.payout_status === "paid" ? (
+                              <span className="text-emerald-600 font-bold">
+                                تم الدفع
+                              </span>
+                            ) : (
+                              <span className="text-amber-600 font-bold">
+                                لم يُدفع بعد
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* نافذة إضافة / تعديل مسوّق */}
       {modalOpen && (
@@ -743,7 +1155,7 @@ export default function AdminDashboard() {
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(
-                    `بيانات الدخول لبوابة المسوّقين:\nالإيميل: ${newCreds.email}\nكلمة المرور: ${newCreds.password}\nكود الخصم: ${newCreds.discount_code}`
+                    `بيانات الدخول لـ EZE-HEALTH:\nالإيميل: ${newCreds.email}\nكلمة المرور: ${newCreds.password}\nكود الخصم: ${newCreds.discount_code}`
                   );
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2000);

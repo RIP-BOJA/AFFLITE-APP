@@ -48,10 +48,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ignored: true, reason: "No matching affiliate" });
   }
 
+  // التحقق من تسليم بوستا للأوردر فعلياً في شوبيفاي
+  const isDelivered =
+    Array.isArray(order.fulfillments) &&
+    order.fulfillments.some(
+      (f: any) =>
+        String(f.shipment_status || "").toLowerCase() === "delivered" &&
+        f.status !== "cancelled"
+    );
+
   let status: "pending" | "paid" | "cancelled" | "refunded" = "pending";
-  if (order.cancelled_at) status = "cancelled";
-  else if (order.financial_status === "refunded") status = "refunded";
-  else if (order.financial_status === "paid") status = "paid";
+  if (order.cancelled_at || order.financial_status === "voided") {
+    status = "cancelled";
+  } else if (order.financial_status === "refunded") {
+    status = "refunded";
+  } else if (isDelivered) {
+    status = "paid";
+  }
 
   const totalPrice = parseFloat(order.subtotal_price || order.total_price || "0");
   const commissionAmount =

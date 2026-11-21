@@ -8,12 +8,13 @@ import {
   Check,
   LogOut,
   ShoppingBag,
-  TrendingUp,
   Clock,
   CheckCircle2,
   Calendar,
   Tag,
   Package,
+  Gift,
+  Truck,
 } from "lucide-react";
 
 type OrderItem = { title: string; quantity: number; price: string };
@@ -28,11 +29,32 @@ type AffiliateOrder = {
   created_at: string;
 };
 
+type AffiliateBonus = {
+  id: string;
+  amount: number;
+  reason: string | null;
+  status: "unpaid" | "paid";
+  paid_at: string | null;
+  created_at: string;
+};
+
 const STATUS_MAP: Record<string, { label: string; cls: string }> = {
-  pending: { label: "قيد التنفيذ", cls: "bg-amber-50 text-amber-700 border-amber-200" },
-  paid: { label: "مؤكد", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  cancelled: { label: "ملغي", cls: "bg-rose-50 text-rose-700 border-rose-200" },
-  refunded: { label: "مرتجع", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+  pending: {
+    label: "قيد التوصيل",
+    cls: "bg-amber-50 text-amber-700 border-amber-200",
+  },
+  paid: {
+    label: "تم التسليم",
+    cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  cancelled: {
+    label: "ملغي",
+    cls: "bg-rose-50 text-rose-700 border-rose-200",
+  },
+  refunded: {
+    label: "مرتجع",
+    cls: "bg-slate-100 text-slate-600 border-slate-200",
+  },
 };
 
 export default function AffiliateDashboard() {
@@ -45,6 +67,7 @@ export default function AffiliateDashboard() {
     commission_rate: number;
   } | null>(null);
   const [orders, setOrders] = useState<AffiliateOrder[]>([]);
+  const [bonuses, setBonuses] = useState<AffiliateBonus[]>([]);
   const [selectedMonth, setSelectedMonth] = useState(() =>
     new Date().toISOString().slice(0, 7)
   );
@@ -59,7 +82,7 @@ export default function AffiliateDashboard() {
       } = await supabase.auth.getUser();
       if (!user) return router.push("/login");
 
-      const [{ data: aff }, { data: ord }] = await Promise.all([
+      const [{ data: aff }, { data: ord }, { data: bon }] = await Promise.all([
         supabase
           .from("affiliates")
           .select("name, discount_code, commission_rate")
@@ -69,10 +92,16 @@ export default function AffiliateDashboard() {
           .from("affiliate_orders")
           .select("*")
           .order("created_at", { ascending: false }),
+        supabase
+          .from("affiliate_bonuses")
+          .select("*")
+          .eq("affiliate_id", user.id)
+          .order("created_at", { ascending: false }),
       ]);
 
       setProfile(aff);
       setOrders((ord as AffiliateOrder[]) || []);
+      setBonuses((bon as AffiliateBonus[]) || []);
       setLoading(false);
     }
     loadData();
@@ -83,26 +112,46 @@ export default function AffiliateDashboard() {
     [orders, selectedMonth]
   );
 
+  const monthBonuses = useMemo(
+    () => bonuses.filter((b) => b.created_at.startsWith(selectedMonth)),
+    [bonuses, selectedMonth]
+  );
+
   const filteredOrders = useMemo(() => {
     if (statusFilter === "all") return monthOrders;
     return monthOrders.filter((o) => o.status === statusFilter);
   }, [monthOrders, statusFilter]);
 
   const stats = useMemo(() => {
-    const valid = monthOrders.filter(
-      (o) => o.status !== "cancelled" && o.status !== "refunded"
+    const delivered = monthOrders.filter((o) => o.status === "paid");
+    const inTransit = monthOrders.filter((o) => o.status === "pending");
+
+    const paidComm = delivered
+      .filter((o) => o.payout_status === "paid")
+      .reduce((s, o) => s + Number(o.commission_amount), 0);
+    const unpaidComm = delivered
+      .filter((o) => o.payout_status === "unpaid")
+      .reduce((s, o) => s + Number(o.commission_amount), 0);
+    const pendingComm = inTransit.reduce(
+      (s, o) => s + Number(o.commission_amount),
+      0
     );
+
+    const paidBonuses = monthBonuses
+      .filter((b) => b.status === "paid")
+      .reduce((s, b) => s + Number(b.amount), 0);
+    const unpaidBonuses = monthBonuses
+      .filter((b) => b.status === "unpaid")
+      .reduce((s, b) => s + Number(b.amount), 0);
+
     return {
-      count: valid.length,
-      totalSales: valid.reduce((s, o) => s + Number(o.total_price), 0),
-      paidComm: valid
-        .filter((o) => o.payout_status === "paid")
-        .reduce((s, o) => s + Number(o.commission_amount), 0),
-      unpaidComm: valid
-        .filter((o) => o.payout_status === "unpaid")
-        .reduce((s, o) => s + Number(o.commission_amount), 0),
+      deliveredCount: delivered.length,
+      inTransitCount: inTransit.length,
+      paidTotal: paidComm + paidBonuses,
+      unpaidTotal: unpaidComm + unpaidBonuses,
+      pendingComm,
     };
-  }, [monthOrders]);
+  }, [monthOrders, monthBonuses]);
 
   function copyCode() {
     if (!profile?.discount_code) return;
@@ -125,17 +174,17 @@ export default function AffiliateDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div dir="rtl" className="min-h-screen bg-slate-50">
       {/* Top Navbar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold">
-              {profile?.name?.charAt(0) || "ش"}
+              {profile?.name?.charAt(0) || "E"}
             </div>
             <div>
               <h1 className="text-base font-bold text-slate-900">
-                أهلاً، {profile?.name}
+                EZE-HEALTH — أهلاً، {profile?.name}
               </h1>
               <p className="text-xs text-slate-500">
                 نسبة العمولة: {profile?.commission_rate}%
@@ -203,43 +252,34 @@ export default function AffiliateDashboard() {
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <span className="text-sm font-medium text-slate-500">
-                الطلبات المؤكدة
+                الطلبات المسلمة
               </span>
               <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
                 <ShoppingBag className="w-5 h-5" />
               </div>
             </div>
             <p className="text-3xl font-extrabold text-slate-900">
-              {stats.count}
+              {stats.deliveredCount}
             </p>
+            {stats.inTransitCount > 0 && (
+              <p className="text-xs text-amber-600 mt-1 flex items-center gap-1">
+                <Truck className="w-3.5 h-3.5" />
+                {stats.inTransitCount} قيد التوصيل
+              </p>
+            )}
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <span className="text-sm font-medium text-slate-500">
-                إجمالي المبيعات
-              </span>
-              <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                <TrendingUp className="w-5 h-5" />
-              </div>
-            </div>
-            <p className="text-3xl font-extrabold text-slate-900">
-              {stats.totalSales.toLocaleString()}{" "}
-              <span className="text-sm font-medium text-slate-400">ج.م</span>
-            </p>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-sm font-medium text-slate-500">
-                عمولات مستحقة
+                مستحقات للدفع (عمولات + بونص)
               </span>
               <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
                 <Clock className="w-5 h-5" />
               </div>
             </div>
             <p className="text-3xl font-extrabold text-amber-600">
-              {stats.unpaidComm.toLocaleString()}{" "}
+              {stats.unpaidTotal.toLocaleString()}{" "}
               <span className="text-sm font-medium text-amber-400">ج.م</span>
             </p>
           </div>
@@ -247,18 +287,70 @@ export default function AffiliateDashboard() {
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <span className="text-sm font-medium text-slate-500">
-                عمولات تم صرفها
+                تم صرفه (عمولات + بونص)
               </span>
               <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
             </div>
             <p className="text-3xl font-extrabold text-emerald-600">
-              {stats.paidComm.toLocaleString()}{" "}
+              {stats.paidTotal.toLocaleString()}{" "}
               <span className="text-sm font-medium text-emerald-400">ج.م</span>
             </p>
           </div>
+
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-sm font-medium text-slate-500">
+                عمولات معلّقة (في الشحن)
+              </span>
+              <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                <Truck className="w-5 h-5" />
+              </div>
+            </div>
+            <p className="text-3xl font-extrabold text-slate-700">
+              {stats.pendingComm.toLocaleString()}{" "}
+              <span className="text-sm font-medium text-slate-400">ج.م</span>
+            </p>
+          </div>
         </div>
+
+        {/* Bonuses Section */}
+        {monthBonuses.length > 0 && (
+          <div className="bg-purple-50/70 rounded-2xl border border-purple-200 p-5 space-y-3">
+            <div className="flex items-center gap-2 text-purple-900 font-bold">
+              <Gift className="w-5 h-5 text-purple-600" />
+              <h2>البونص والحوافز خلال الشهر ({monthBonuses.length})</h2>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {monthBonuses.map((b) => (
+                <div
+                  key={b.id}
+                  className="bg-white p-4 rounded-xl border border-purple-100 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <p className="font-extrabold text-purple-700 text-base">
+                      +{Number(b.amount).toLocaleString()} ج.م
+                    </p>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {b.reason || "بونص تحفيزي"} •{" "}
+                      {new Date(b.created_at).toLocaleDateString("ar-EG")}
+                    </p>
+                  </div>
+                  {b.status === "paid" ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-xs bg-emerald-50 px-2.5 py-1 rounded-full">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> تم الدفع
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-amber-600 font-bold text-xs bg-amber-50 px-2.5 py-1 rounded-full">
+                      <Clock className="w-3.5 h-3.5" /> مستحق للدفع
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Orders Table */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -273,8 +365,8 @@ export default function AffiliateDashboard() {
             <div className="flex items-center gap-2">
               {[
                 { key: "all", label: "الكل" },
-                { key: "paid", label: "مؤكد" },
-                { key: "pending", label: "قيد التنفيذ" },
+                { key: "paid", label: "تم التسليم" },
+                { key: "pending", label: "قيد التوصيل" },
                 { key: "cancelled", label: "ملغي" },
               ].map((tab) => (
                 <button
@@ -301,7 +393,7 @@ export default function AffiliateDashboard() {
                   <th className="p-4 font-semibold">المنتجات المشتراة</th>
                   <th className="p-4 font-semibold">مبلغ الطلب</th>
                   <th className="p-4 font-semibold">عمولتك</th>
-                  <th className="p-4 font-semibold">حالة الطلب</th>
+                  <th className="p-4 font-semibold">حالة التوصيل</th>
                   <th className="p-4 font-semibold">حالة الصرف</th>
                 </tr>
               </thead>
@@ -317,7 +409,10 @@ export default function AffiliateDashboard() {
                   </tr>
                 ) : (
                   filteredOrders.map((order) => (
-                    <tr key={order.id} className="hover:bg-slate-50/70 transition">
+                    <tr
+                      key={order.id}
+                      className="hover:bg-slate-50/70 transition"
+                    >
                       <td className="p-4 font-bold text-slate-900">
                         {order.order_number}
                       </td>
@@ -328,7 +423,7 @@ export default function AffiliateDashboard() {
                         <ul className="space-y-1">
                           {(order.items || []).map((item, idx) => (
                             <li key={idx} className="text-xs text-slate-700">
-                              • {item.title}{" "}
+                              - {item.title}{" "}
                               <span className="text-slate-400 font-semibold">
                                 (×{item.quantity})
                               </span>
@@ -352,13 +447,15 @@ export default function AffiliateDashboard() {
                         </span>
                       </td>
                       <td className="p-4">
-                        {order.payout_status === "paid" ? (
+                        {order.status !== "paid" ? (
+                          <span className="text-slate-400 text-xs">—</span>
+                        ) : order.payout_status === "paid" ? (
                           <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-xs">
                             <CheckCircle2 className="w-4 h-4" /> تم الدفع
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-amber-600 font-medium text-xs">
-                            <Clock className="w-3.5 h-3.5" /> قيد الانتظار
+                            <Clock className="w-3.5 h-3.5" /> مستحق للدفع
                           </span>
                         )}
                       </td>
