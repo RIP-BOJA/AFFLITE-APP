@@ -34,14 +34,20 @@ function generatePassword(length = 10) {
   return pass;
 }
 
-// 1. إضافة مسوّق جديد وتوليد باسورد تلقائي له
+// 1. إضافة مسوّق جديد
 export async function POST(req: NextRequest) {
   if (!(await verifyAdmin())) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
-  const { name, email, discount_code, commission_rate, password } =
-    await req.json();
+  const {
+    name,
+    email,
+    discount_code,
+    commission_rate,
+    password,
+    affiliate_link,
+  } = await req.json();
   const cleanEmail = String(email || "").trim().toLowerCase();
   const cleanCode = String(discount_code || "").trim().toUpperCase();
   const finalPassword = String(password || "").trim() || generatePassword();
@@ -76,6 +82,7 @@ export async function POST(req: NextRequest) {
     role: "affiliate",
     discount_code: cleanCode,
     commission_rate: Number(commission_rate) || 10,
+    affiliate_link: affiliate_link?.trim() || null,
   });
 
   if (dbErr) {
@@ -93,25 +100,63 @@ export async function POST(req: NextRequest) {
   });
 }
 
-// 2. تعديل بيانات المسوّق (الاسم، الكود، نسبة العمولة)
+// 2. تعديل بيانات المسوّق (الاسم، الإيميل، الكود، نسبة العمولة، اللينك، والباسورد اختياري)
 export async function PATCH(req: NextRequest) {
   if (!(await verifyAdmin())) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
-  const { id, name, discount_code, commission_rate } = await req.json();
+  const {
+    id,
+    name,
+    email,
+    discount_code,
+    commission_rate,
+    password,
+    affiliate_link,
+  } = await req.json();
   if (!id) {
     return NextResponse.json({ error: "معرّف المسوّق مطلوب" }, { status: 400 });
   }
 
   const supabaseAdmin = getAdminClient();
+  const cleanEmail = email ? String(email).trim().toLowerCase() : undefined;
+  const cleanPassword = password ? String(password).trim() : undefined;
+
+  // تحديث الإيميل أو الباسورد في Supabase Auth لو الأدمن عدّلهم
+  if (cleanEmail || cleanPassword) {
+    const authUpdates: {
+      email?: string;
+      password?: string;
+      email_confirm?: boolean;
+    } = {};
+    if (cleanEmail) {
+      authUpdates.email = cleanEmail;
+      authUpdates.email_confirm = true;
+    }
+    if (cleanPassword) {
+      authUpdates.password = cleanPassword;
+    }
+    const { error: authErr } = await supabaseAdmin.auth.admin.updateUserById(
+      id,
+      authUpdates
+    );
+    if (authErr) {
+      return NextResponse.json({ error: authErr.message }, { status: 400 });
+    }
+  }
+
+  const dbUpdates: Record<string, any> = {
+    name: name?.trim(),
+    discount_code: discount_code?.trim().toUpperCase(),
+    commission_rate: Number(commission_rate),
+    affiliate_link: affiliate_link?.trim() || null,
+  };
+  if (cleanEmail) dbUpdates.email = cleanEmail;
+
   const { error } = await supabaseAdmin
     .from("affiliates")
-    .update({
-      name: name?.trim(),
-      discount_code: discount_code?.trim().toUpperCase(),
-      commission_rate: Number(commission_rate),
-    })
+    .update(dbUpdates)
     .eq("id", id);
 
   if (error) {
@@ -120,7 +165,7 @@ export async function PATCH(req: NextRequest) {
   return NextResponse.json({ success: true });
 }
 
-// 3. حذف مسوّق نهائياً (من Auth ومن الجدول)
+// 3. حذف مسوّق نهائياً
 export async function DELETE(req: NextRequest) {
   if (!(await verifyAdmin())) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });

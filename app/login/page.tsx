@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { Lock, Mail, Loader2, Sparkles, ArrowLeft } from "lucide-react";
+import { Lock, Mail, Loader2, ArrowLeft } from "lucide-react";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -45,13 +45,18 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 p-4">
+    <div
+      dir="rtl"
+      className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 p-4"
+    >
       <div className="w-full max-w-md">
         <div className="bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-8 md:p-10">
           <div className="flex flex-col items-center text-center mb-8">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/30 mb-4">
-              <Sparkles className="w-7 h-7 text-white" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="EZE-HEALTH"
+              className="h-16 w-auto object-contain mb-4"
+            />
             <h1 className="text-2xl font-extrabold text-slate-900">
               EZE-HEALTH
             </h1>
