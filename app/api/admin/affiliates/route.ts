@@ -1,0 +1,141 @@
+import { NextRequest, NextResponse } from "next/server";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
+
+async function verifyAdmin() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data: profile } = await supabase
+    .from("affiliates")
+    .select("role")
+    .eq("id", user.id)
+    .single();
+
+  return profile?.role === "admin" ? user : null;
+}
+
+function getAdminClient() {
+  return createAdminClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!
+  );
+}
+
+function generatePassword(length = 10) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#";
+  let pass = "";
+  for (let i = 0; i < length; i++) {
+    pass += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return pass;
+}
+
+// 1. إضافة مسوّق جديد وتوليد باسورد تلقائي له
+export async function POST(req: NextRequest) {
+  if (!(await verifyAdmin())) {
+    return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
+  }
+
+  const { name, email, discount_code, commission_rate, password } =
+    await req.json();
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const cleanCode = String(discount_code || "").trim().toUpperCase();
+  const finalPassword = String(password || "").trim() || generatePassword();
+
+  if (!name || !cleanEmail || !cleanCode) {
+    return NextResponse.json(
+      { error: "الاسم والإيميل والكود مطلوبين" },
+      { status: 400 }
+    );
+  }
+
+  const supabaseAdmin = getAdminClient();
+
+  const { data: authData, error: authErr } =
+    await supabaseAdmin.auth.admin.createUser({
+      email: cleanEmail,
+      password: finalPassword,
+      email_confirm: true,
+    });
+
+  if (authErr || !authData.user) {
+    return NextResponse.json(
+      { error: authErr?.message || "فشل إنشاء الحساب" },
+      { status: 400 }
+    );
+  }
+
+  const { error: dbErr } = await supabaseAdmin.from("affiliates").insert({
+    id: authData.user.id,
+    name: name.trim(),
+    email: cleanEmail,
+    role: "affiliate",
+    discount_code: cleanCode,
+    commission_rate: Number(commission_rate) || 10,
+  });
+
+  if (dbErr) {
+    await supabaseAdmin.auth.admin.deleteUser(authData.user.id);
+    return NextResponse.json({ error: dbErr.message }, { status: 400 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    credentials: {
+      email: cleanEmail,
+      password: finalPassword,
+      discount_code: cleanCode,
+    },
+  });
+}
+
+// 2. تعديل بيانات المسوّق (الاسم، الكود، نسبة العمولة)
+export async function PATCH(req: NextRequest) {
+  if (!(await verifyAdmin())) {
+    return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
+  }
+
+  const { id, name, discount_code, commission_rate } = await req.json();
+  if (!id) {
+    return NextResponse.json({ error: "معرّف المسوّق مطلوب" }, { status: 400 });
+  }
+
+  const supabaseAdmin = getAdminClient();
+  const { error } = await supabaseAdmin
+    .from("affiliates")
+    .update({
+      name: name?.trim(),
+      discount_code: discount_code?.trim().toUpperCase(),
+      commission_rate: Number(commission_rate),
+    })
+    .eq("id", id);
+
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+  return NextResponse.json({ success: true });
+}
+
+// 3. حذف مسوّق نهائياً (من Auth ومن الجدول)
+export async function DELETE(req: NextRequest) {
+  if (!(await verifyAdmin())) {
+    return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
+  }
+
+  const { id } = await req.json();
+  if (!id) {
+    return NextResponse.json({ error: "معرّف المسوّق مطلوب" }, { status: 400 });
+  }
+
+  const supabaseAdmin = getAdminClient();
+  const { error } = await supabaseAdmin.auth.admin.deleteUser(id);
+
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+  return NextResponse.json({ success: true });
+}
