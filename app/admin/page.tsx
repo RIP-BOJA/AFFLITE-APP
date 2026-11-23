@@ -27,8 +27,13 @@ import {
   Megaphone,
   CreditCard,
   Package,
+  RefreshCw,
+  ShoppingBag,
+  FileText,
+  ListOrdered,
 } from "lucide-react";
 import { exportToCsv } from "@/lib/exportCsv";
+import { exportBostaGiftsXlsx, type BostaGiftRow } from "@/lib/exportBostaGifts";
 
 type PaymentMethodItem = {
   method: "instapay" | "wallet" | "bank";
@@ -41,6 +46,16 @@ type PaymentMethodItem = {
 
 type PaymentInfo = PaymentMethodItem[] | PaymentMethodItem | null;
 
+type ShippingInfo = {
+  full_name: string;
+  phone1: string;
+  phone2: string;
+  city: string;
+  area?: string;
+  address: string;
+  landmark?: string;
+};
+
 type Affiliate = {
   id: string;
   name: string;
@@ -49,6 +64,7 @@ type Affiliate = {
   commission_rate: number;
   affiliate_link?: string | null;
   payment_info?: PaymentInfo;
+  shipping_info?: ShippingInfo | null;
 };
 
 type Order = {
@@ -99,10 +115,60 @@ type SortOption =
   | "sales_desc"
   | "sales_asc";
 
+type ReportOrderStatusFilter =
+  | "all"
+  | "paid"
+  | "pending"
+  | "unfulfilled"
+  | "cancelled_refunded";
+
+type ReportOrderSort =
+  | "date_desc"
+  | "date_asc"
+  | "status_delivered_first"
+  | "status_shipping_first"
+  | "status_cancelled_first";
+
+function buildDefaultAffiliateLink(code: string): string {
+  const cleanCode = code.trim().toLowerCase();
+  if (!cleanCode) return "";
+  return `https://eze-health.com/discount/${cleanCode}`;
+}
+
+function toCairoDateStr(dateInput: string | Date): string {
+  const d = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (Number.isNaN(d.getTime())) {
+    return typeof dateInput === "string" ? dateInput.slice(0, 10) : "";
+  }
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Cairo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+function getCairoTodayString(): string {
+  return toCairoDateStr(new Date());
+}
+
+function getCairoMonthStartString(): string {
+  const today = getCairoTodayString();
+  return `${today.slice(0, 7)}-01`;
+}
+
 function normalizePaymentMethods(info: PaymentInfo): PaymentMethodItem[] {
   if (!info) return [];
   if (Array.isArray(info)) return info.slice(0, 3);
   return [info];
+}
+
+function escapeHtml(str: string | number): string {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 export default function AdminDashboard() {
@@ -115,17 +181,12 @@ export default function AdminDashboard() {
   const [gifts, setGifts] = useState<AffiliateGift[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
-  const [fromDate, setFromDate] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-  });
-  const [toDate, setToDate] = useState(() =>
-    new Date().toISOString().slice(0, 10)
-  );
+  const [fromDate, setFromDate] = useState(() => getCairoMonthStartString());
+  const [toDate, setToDate] = useState(() => getCairoTodayString());
 
   const isInDateRange = useCallback(
     (dateStr: string) => {
-      const day = dateStr.slice(0, 10);
+      const day = toCairoDateStr(dateStr);
       return (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
     },
     [fromDate, toDate]
@@ -133,12 +194,14 @@ export default function AdminDashboard() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("default");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  const [payingId, setPayingId] = useState<string | null>(null);
+  const [payingKey, setPayingKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [exportingBosta, setExportingBosta] = useState(false);
+  const [syncingShopify, setSyncingShopify] = useState(false);
 
-  // نافذة إضافة / تعديل مسوّق
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Affiliate | null>(null);
   const [form, setForm] = useState({
@@ -151,12 +214,10 @@ export default function AdminDashboard() {
   });
   const [saving, setSaving] = useState(false);
 
-  // نافذة الإعلانات الثابتة (بحد أقصى 5)
   const [annModalOpen, setAnnModalOpen] = useState(false);
   const [annForm, setAnnForm] = useState({ title: "", message: "" });
   const [savingAnn, setSavingAnn] = useState(false);
 
-  // نافذة عرض بيانات الدخول بعد الإضافة
   const [newCreds, setNewCreds] = useState<{
     email: string;
     password: string;
@@ -164,10 +225,14 @@ export default function AdminDashboard() {
   } | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // نافذة تقرير المسوّق + البونص + الهدايا
   const [reportAffiliate, setReportAffiliate] = useState<Affiliate | null>(
     null
   );
+  const [reportOrderFilter, setReportOrderFilter] =
+    useState<ReportOrderStatusFilter>("all");
+  const [reportOrderSort, setReportOrderSort] =
+    useState<ReportOrderSort>("date_desc");
+
   const [bonusForm, setBonusForm] = useState({ amount: "", reason: "" });
   const [savingBonus, setSavingBonus] = useState(false);
   const [payingBonusId, setPayingBonusId] = useState<string | null>(null);
@@ -185,30 +250,41 @@ export default function AdminDashboard() {
     } = await supabase.auth.getUser();
     if (!user) return router.push("/login");
 
-    const [{ data: affs }, { data: ords }, bonusRes, giftRes, annRes] =
-      await Promise.all([
-        supabase
-          .from("affiliates")
-          .select("*")
-          .eq("role", "affiliate")
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("affiliate_orders")
-          .select("*")
-          .order("created_at", { ascending: false }),
-        fetch("/api/admin/bonuses")
-          .then((r) => r.json())
-          .catch(() => ({ bonuses: [] })),
-        fetch("/api/admin/gifts")
-          .then((r) => r.json())
-          .catch(() => ({ gifts: [] })),
-        fetch("/api/admin/announcements")
-          .then((r) => r.json())
-          .catch(() => ({ announcements: [] })),
-      ]);
+    let allOrders: Order[] = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+      const { data: batch, error: ordErr } = await supabase
+        .from("affiliate_orders")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .range(from, from + step - 1);
+
+      if (ordErr || !batch || batch.length === 0) break;
+      allOrders = allOrders.concat(batch as Order[]);
+      if (batch.length < step) break;
+      from += step;
+    }
+
+    const [{ data: affs }, bonusRes, giftRes, annRes] = await Promise.all([
+      supabase
+        .from("affiliates")
+        .select("*")
+        .eq("role", "affiliate")
+        .order("created_at", { ascending: false }),
+      fetch("/api/admin/bonuses")
+        .then((r) => r.json())
+        .catch(() => ({ bonuses: [] })),
+      fetch("/api/admin/gifts")
+        .then((r) => r.json())
+        .catch(() => ({ gifts: [] })),
+      fetch("/api/admin/announcements")
+        .then((r) => r.json())
+        .catch(() => ({ announcements: [] })),
+    ]);
 
     setAffiliates((affs as Affiliate[]) || []);
-    setOrders((ords as Order[]) || []);
+    setOrders(allOrders);
     setBonuses((bonusRes.bonuses as Bonus[]) || []);
     setGifts((giftRes.gifts as AffiliateGift[]) || []);
     setAnnouncements((annRes.announcements as Announcement[]) || []);
@@ -219,14 +295,8 @@ export default function AdminDashboard() {
     fetchAll();
   }, [fetchAll]);
 
-  const monthOrders = useMemo(
-    () =>
-      orders.filter(
-        (o) =>
-          isInDateRange(o.created_at) &&
-          o.status !== "cancelled" &&
-          o.status !== "refunded"
-      ),
+  const allRangeOrders = useMemo(
+    () => orders.filter((o) => isInDateRange(o.created_at)),
     [orders, isInDateRange]
   );
 
@@ -240,12 +310,35 @@ export default function AdminDashboard() {
     [gifts, isInDateRange]
   );
 
+  const orderStats = useMemo(() => {
+    const total = allRangeOrders.length;
+    const delivered = allRangeOrders.filter((o) => o.status === "paid").length;
+    const inShipping = allRangeOrders.filter(
+      (o) => o.status === "pending"
+    ).length;
+    const awaitingBosta = allRangeOrders.filter(
+      (o) => o.status === "unfulfilled"
+    ).length;
+    const cancelledOrRefunded = allRangeOrders.filter(
+      (o) => o.status === "cancelled" || o.status === "refunded"
+    ).length;
+
+    return {
+      total,
+      delivered,
+      inShipping,
+      awaitingBosta,
+      totalInTransit: inShipping + awaitingBosta,
+      cancelledOrRefunded,
+    };
+  }, [allRangeOrders]);
+
   const summary = useMemo(() => {
     return affiliates.map((aff) => {
-      const affOrders = monthOrders.filter((o) => o.affiliate_id === aff.id);
+      const affOrders = allRangeOrders.filter((o) => o.affiliate_id === aff.id);
       const deliveredOrders = affOrders.filter((o) => o.status === "paid");
       const pendingDeliveryOrders = affOrders.filter(
-        (o) => o.status === "pending"
+        (o) => o.status === "pending" || o.status === "unfulfilled"
       );
 
       const totalSales = deliveredOrders.reduce(
@@ -261,9 +354,11 @@ export default function AdminDashboard() {
         .reduce((s, o) => s + Number(o.commission_amount), 0);
 
       const affBonuses = monthBonuses.filter((b) => b.affiliate_id === aff.id);
-      const unpaidBonuses = affBonuses
-        .filter((b) => b.status === "unpaid")
-        .reduce((s, b) => s + Number(b.amount), 0);
+      const unpaidBonusItems = affBonuses.filter((b) => b.status === "unpaid");
+      const unpaidBonuses = unpaidBonusItems.reduce(
+        (s, b) => s + Number(b.amount),
+        0
+      );
       const paidBonuses = affBonuses
         .filter((b) => b.status === "paid")
         .reduce((s, b) => s + Number(b.amount), 0);
@@ -275,9 +370,16 @@ export default function AdminDashboard() {
       );
       const giftsCost = affGifts.reduce((s, g) => s + Number(g.cost), 0);
 
+      const hasCommission =
+        Number(aff.commission_rate ?? 0) > 0 && totalCommission > 0;
+      const hasPaidOutAnything =
+        totalCommission - unpaidCommission > 0 || paidBonuses > 0;
+
       return {
         ...aff,
         paymentMethods: normalizePaymentMethods(aff.payment_info ?? null),
+        affGiftsList: affGifts,
+        unpaidBonusIds: unpaidBonusItems.map((b) => b.id),
         usageCount: affOrders.length,
         ordersCount: deliveredOrders.length,
         pendingOrdersCount: pendingDeliveryOrders.length,
@@ -289,10 +391,13 @@ export default function AdminDashboard() {
         totalBonuses: unpaidBonuses + paidBonuses,
         giftsCount,
         giftsCost,
-        isFullyPaid: deliveredOrders.length > 0 && unpaidCommission === 0,
+        hasCommission,
+        hasPaidOutAnything,
+        isFullyPaid:
+          hasCommission && deliveredOrders.length > 0 && unpaidCommission === 0,
       };
     });
-  }, [affiliates, monthOrders, monthBonuses, monthGifts]);
+  }, [affiliates, allRangeOrders, monthBonuses, monthGifts]);
 
   const filteredAndSortedSummary = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -332,17 +437,191 @@ export default function AdminDashboard() {
     return sorted;
   }, [summary, searchQuery, sortBy]);
 
+  const rankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    filteredAndSortedSummary.forEach((row, index) => {
+      map.set(row.id, index + 1);
+    });
+    return map;
+  }, [filteredAndSortedSummary]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  function toggleRowSelection(id: string) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function selectTopN(count: number) {
+    const topIds = filteredAndSortedSummary.slice(0, count).map((r) => r.id);
+    setSelectedIds(topIds);
+  }
+
+  function clearSelection() {
+    setSelectedIds([]);
+  }
+
+  function handleDownloadSelectedPdf() {
+    const chosen = filteredAndSortedSummary.filter((r) =>
+      selectedSet.has(r.id)
+    );
+    if (chosen.length === 0) {
+      alert("اختر مسوّقاً واحداً أو أكثر بالـ Checkbox أولاً لتحميل ملف PDF.");
+      return;
+    }
+
+    const sortLabelMap: Record<SortOption, string> = {
+      default: "الترتيب الافتراضي",
+      usage_desc: "الأعلى استخداماً للكود",
+      usage_asc: "الأقل استخداماً للكود",
+      comm_desc: "الأعلى عمولة",
+      comm_asc: "الأقل عمولة",
+      sales_desc: "الأعلى مبيعات",
+      sales_asc: "الأقل مبيعات",
+    };
+
+    const printWin = window.open("", "_blank", "width=950,height=750");
+    if (!printWin) {
+      alert("يرجى السماح بفتح النوافذ المنبثقة (Pop-ups) لتصدير PDF.");
+      return;
+    }
+
+    const rowsHtml = chosen
+      .map((row, idx) => {
+        const currentRank = rankMap.get(row.id) ?? idx + 1;
+        return `
+          <tr>
+            <td class="rank">#${currentRank}</td>
+            <td><strong>${escapeHtml(row.name)}</strong><br><span class="sub">${escapeHtml(row.email)}</span></td>
+            <td class="code">${escapeHtml(row.discount_code)}</td>
+            <td class="num"><strong>${row.usageCount}</strong> مرة</td>
+            <td class="num">${row.ordersCount} مسلّم</td>
+            <td class="num">${row.totalSales.toLocaleString()} ج.م</td>
+            <td className="num">${row.totalCommission.toLocaleString()} ج.م</td>
+            <td class="num">${row.unpaidCommission.toLocaleString()} ج.م</td>
+            <td class="num">${row.unpaidBonuses.toLocaleString()} ج.م</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    const totalUsage = chosen.reduce((s, r) => s + r.usageCount, 0);
+    const totalSales = chosen.reduce((s, r) => s + r.totalSales, 0);
+    const totalComm = chosen.reduce((s, r) => s + r.totalCommission, 0);
+    const totalBonus = chosen.reduce((s, r) => s + r.totalBonuses, 0);
+
+    printWin.document.write(`
+      <!DOCTYPE html>
+      <html lang="ar" dir="rtl">
+      <head>
+        <meta charset="UTF-8" />
+        <title>تقرير المسوّقين - EZE-HEALTH</title>
+        <style>
+          * { box-sizing: border-box; font-family: Tahoma, Arial, sans-serif; }
+          body { margin: 24px; color: #0f172a; background: #ffffff; }
+          .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e2e8f0; padding-bottom: 14px; margin-bottom: 18px; }
+          .title { font-size: 20px; font-weight: 800; margin: 0 0 4px; color: #1e1b4b; }
+          .meta { font-size: 12px; color: #475569; line-height: 1.6; }
+          .summary-box { display: flex; gap: 12px; margin-bottom: 18px; }
+          .card { flex: 1; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #f8fafc; }
+          .card-label { font-size: 11px; color: #64748b; }
+          .card-val { font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 4px; }
+          table { width: 100%; border-collapse: collapse; font-size: 12px; }
+          th { background: #1e1b4b; color: #ffffff; padding: 9px 8px; text-align: right; font-weight: 700; }
+          td { padding: 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+          tr:nth-child(even) td { background: #f8fafc; }
+          .rank { font-weight: 800; color: #4f46e5; text-align: center; width: 48px; }
+          .code { font-family: monospace; font-weight: 700; background: #eef2ff; color: #3730a3; padding: 3px 6px; border-radius: 5px; display: inline-block; }
+          .num { font-weight: 700; white-space: nowrap; }
+          .sub { font-size: 10px; color: #64748b; }
+          .footer { margin-top: 18px; font-size: 11px; color: #64748b; text-align: center; }
+          @media print {
+            body { margin: 10px; }
+          }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <div>
+            <h1 class="title">تقرير المسوّقين — EZE-HEALTH</h1>
+            <div class="meta">
+              الفترة: <strong>${escapeHtml(fromDate)}</strong> إلى <strong>${escapeHtml(toDate)}</strong><br>
+              الترتيب: <strong>${escapeHtml(sortLabelMap[sortBy])}</strong> • عدد المحددين: <strong>${chosen.length}</strong>
+            </div>
+          </div>
+          <div class="meta" style="text-align: left;">
+            تاريخ التقرير: <strong>${escapeHtml(getCairoTodayString())}</strong>
+          </div>
+        </div>
+
+        <div class="summary-box">
+          <div class="card">
+            <div class="card-label">إجمالي مرات الاستخدام</div>
+            <div class="card-val">${totalUsage.toLocaleString()} مرة</div>
+          </div>
+          <div class="card">
+            <div class="card-label">إجمالي المبيعات المسلمة</div>
+            <div class="card-val">${totalSales.toLocaleString()} ج.م</div>
+          </div>
+          <div class="card">
+            <div class="card-label">إجمالي العمولات</div>
+            <div class="card-val">${totalComm.toLocaleString()} ج.م</div>
+          </div>
+          <div class="card">
+            <div class="card-label">إجمالي البونص</div>
+            <div class="card-val">${totalBonus.toLocaleString()} ج.م</div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th style="text-align:center;">#</th>
+              <th>المسوّق</th>
+              <th>كود الخصم</th>
+              <th>الاستخدام</th>
+              <th>الطلبات</th>
+              <th>المبيعات</th>
+              <th>العمولة</th>
+              <th>عمولات متبقية</th>
+              <th>بونص متبقي</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+
+        <div class="footer">تم إنشاء التقرير من لوحة إدارة EZE-HEALTH</div>
+        <script>
+          window.onload = function () {
+            setTimeout(function () {
+              window.print();
+            }, 250);
+          };
+        </script>
+      </body>
+      </html>
+    `);
+    printWin.document.close();
+  }
+
   const totals = useMemo(() => {
+    const unpaidComm = summary.reduce((s, r) => s + r.unpaidCommission, 0);
+    const unpaidBonus = summary.reduce((s, r) => s + r.unpaidBonuses, 0);
+    const paidComm = summary.reduce(
+      (s, r) => s + (r.totalCommission - r.unpaidCommission),
+      0
+    );
+    const paidBonus = summary.reduce((s, r) => s + r.paidBonuses, 0);
+
     return {
       sales: summary.reduce((s, r) => s + r.totalSales, 0),
-      unpaid: summary.reduce(
-        (s, r) => s + r.unpaidCommission + r.unpaidBonuses,
-        0
-      ),
-      paid: summary.reduce(
-        (s, r) => s + (r.totalCommission - r.unpaidCommission) + r.paidBonuses,
-        0
-      ),
+      unpaidComm,
+      unpaidBonus,
+      paidComm,
+      paidBonus,
       giftsCount: summary.reduce((s, r) => s + r.giftsCount, 0),
       giftsCost: summary.reduce((s, r) => s + r.giftsCost, 0),
     };
@@ -362,7 +641,11 @@ export default function AdminDashboard() {
     const affGifts = monthGifts.filter((g) => g.affiliate_id === currentAff.id);
 
     const delivered = affOrders.filter((o) => o.status === "paid");
-    const inTransit = affOrders.filter((o) => o.status === "pending");
+    const shipping = affOrders.filter((o) => o.status === "pending");
+    const unfulfilled = affOrders.filter((o) => o.status === "unfulfilled");
+    const cancelledOrRefunded = affOrders.filter(
+      (o) => o.status === "cancelled" || o.status === "refunded"
+    );
 
     const paidComm = delivered
       .filter((o) => o.payout_status === "paid")
@@ -370,7 +653,7 @@ export default function AdminDashboard() {
     const unpaidComm = delivered
       .filter((o) => o.payout_status === "unpaid")
       .reduce((s, o) => s + Number(o.commission_amount), 0);
-    const pendingComm = inTransit.reduce(
+    const pendingComm = [...shipping, ...unfulfilled].reduce(
       (s, o) => s + Number(o.commission_amount),
       0
     );
@@ -382,18 +665,79 @@ export default function AdminDashboard() {
       .filter((b) => b.status === "unpaid")
       .reduce((s, b) => s + Number(b.amount), 0);
 
+    let visibleOrders = affOrders;
+    if (reportOrderFilter === "paid") {
+      visibleOrders = affOrders.filter((o) => o.status === "paid");
+    } else if (reportOrderFilter === "pending") {
+      visibleOrders = affOrders.filter((o) => o.status === "pending");
+    } else if (reportOrderFilter === "unfulfilled") {
+      visibleOrders = affOrders.filter((o) => o.status === "unfulfilled");
+    } else if (reportOrderFilter === "cancelled_refunded") {
+      visibleOrders = affOrders.filter(
+        (o) => o.status === "cancelled" || o.status === "refunded"
+      );
+    }
+
+    const sortedOrders = [...visibleOrders];
+    if (reportOrderSort === "date_asc") {
+      sortedOrders.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    } else if (reportOrderSort === "date_desc") {
+      sortedOrders.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    } else if (reportOrderSort === "status_delivered_first") {
+      const rank: Record<string, number> = {
+        paid: 1,
+        pending: 2,
+        unfulfilled: 3,
+        cancelled: 4,
+        refunded: 5,
+      };
+      sortedOrders.sort(
+        (a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9)
+      );
+    } else if (reportOrderSort === "status_shipping_first") {
+      const rank: Record<string, number> = {
+        pending: 1,
+        unfulfilled: 2,
+        paid: 3,
+        cancelled: 4,
+        refunded: 5,
+      };
+      sortedOrders.sort(
+        (a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9)
+      );
+    } else if (reportOrderSort === "status_cancelled_first") {
+      const rank: Record<string, number> = {
+        cancelled: 1,
+        refunded: 2,
+        pending: 3,
+        unfulfilled: 4,
+        paid: 5,
+      };
+      sortedOrders.sort(
+        (a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9)
+      );
+    }
+
     return {
       affiliate: currentAff,
       paymentMethods: normalizePaymentMethods(currentAff.payment_info ?? null),
+      shipping: currentAff.shipping_info ?? null,
       orders: affOrders,
+      visibleOrders: sortedOrders,
       bonuses: affBonuses,
       gifts: affGifts,
       giftsCount: affGifts.reduce((s, g) => s + Number(g.quantity || 1), 0),
       giftsCost: affGifts.reduce((s, g) => s + Number(g.cost), 0),
+      totalCount: affOrders.length,
       deliveredCount: delivered.length,
-      inTransitCount: inTransit.length,
-      totalPaid: paidComm + paidBonus,
-      totalUnpaid: unpaidComm + unpaidBonus,
+      shippingCount: shipping.length,
+      unfulfilledCount: unfulfilled.length,
+      cancelledOrRefundedCount: cancelledOrRefunded.length,
+      inTransitCount: shipping.length + unfulfilled.length,
+      paidComm,
+      unpaidComm,
+      paidBonus,
+      unpaidBonus,
       pendingComm,
     };
   }, [
@@ -403,7 +747,85 @@ export default function AdminDashboard() {
     monthBonuses,
     monthGifts,
     isInDateRange,
+    reportOrderFilter,
+    reportOrderSort,
   ]);
+
+  function openAffiliateReport(aff: Affiliate) {
+    setReportOrderFilter("all");
+    setReportOrderSort("date_desc");
+    setReportAffiliate(aff);
+  }
+
+  async function handleSyncShopify() {
+    setSyncingShopify(true);
+    try {
+      const res = await fetch("/api/admin/sync-shopify", { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        alert(
+          `تمت المزامنة مع شوبيفاي بنجاح!\nتم فحص ${data.totalFetched} طلب وتحديث ${data.syncedCount} طلب مرتبط بالمسوّقين.`
+        );
+        await fetchAll();
+      } else {
+        alert(data.error || "حدث خطأ أثناء المزامنة مع شوبيفاي");
+      }
+    } finally {
+      setSyncingShopify(false);
+    }
+  }
+
+  async function handleExportBostaGifts() {
+    const giftedAffiliates = summary.filter((s) => s.giftsCount > 0);
+    if (giftedAffiliates.length === 0) {
+      alert("لا يوجد مسوّقين لديهم هدايا في الفترة المحددة.");
+      return;
+    }
+
+    const missingInfo = giftedAffiliates.filter(
+      (s) =>
+        !s.shipping_info?.phone1 ||
+        !s.shipping_info?.phone2 ||
+        !s.shipping_info?.city ||
+        !s.shipping_info?.address
+    );
+
+    const rows: BostaGiftRow[] = giftedAffiliates.map((s) => {
+      const sh = s.shipping_info;
+      const desc =
+        s.affGiftsList
+          .map((g) => `${g.description} (x${g.quantity || 1})`)
+          .join(" + ") || "هدية مسوّق";
+
+      return {
+        fullName: sh?.full_name || s.name,
+        phone1: sh?.phone1 || "",
+        phone2: sh?.phone2 || "",
+        city: sh?.city || "",
+        area: sh?.area || "",
+        address: sh?.address || "",
+        landmark: sh?.landmark || "",
+        notes: `كود: ${s.discount_code} — هدية مسوّق EZE-HEALTH`,
+        itemsCount: s.giftsCount,
+        packageDescription: desc,
+        orderReference: `GIFT-${s.discount_code}`,
+      };
+    });
+
+    setExportingBosta(true);
+    try {
+      await exportBostaGiftsXlsx(`bosta-gifts-${fromDate}_to_${toDate}`, rows);
+
+      if (missingInfo.length > 0) {
+        alert(
+          `تم تحميل الشيت، لكن لاحظ أن هناك (${missingInfo.length}) مسوّق لم يكتمل لديه رقم الهاتف الثاني أو العنوان:\n` +
+            missingInfo.map((m) => `- ${m.name} (${m.discount_code})`).join("\n")
+        );
+      }
+    } finally {
+      setExportingBosta(false);
+    }
+  }
 
   async function handleSaveAnnouncement(e: React.FormEvent) {
     e.preventDefault();
@@ -544,11 +966,15 @@ export default function AdminDashboard() {
         const cols = line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
         const obj: Record<string, string> = {};
         headers.forEach((h, idx) => (obj[h] = cols[idx] || ""));
+        const parsedRate =
+          obj.commission_rate !== undefined && obj.commission_rate !== ""
+            ? Number(obj.commission_rate)
+            : 10;
         return {
           name: obj.name,
           email: obj.email,
           discount_code: obj.discount_code,
-          commission_rate: Number(obj.commission_rate) || 10,
+          commission_rate: Number.isFinite(parsedRate) ? parsedRate : 10,
           password: obj.password,
         };
       });
@@ -592,13 +1018,18 @@ export default function AdminDashboard() {
   }
 
   function openEditModal(aff: Affiliate) {
+    const code = aff.discount_code || "";
     setEditing(aff);
     setForm({
       name: aff.name,
       email: aff.email,
-      discount_code: aff.discount_code || "",
-      commission_rate: String(aff.commission_rate ?? 10),
-      affiliate_link: aff.affiliate_link || "",
+      discount_code: code,
+      commission_rate: String(
+        aff.commission_rate !== null && aff.commission_rate !== undefined
+          ? aff.commission_rate
+          : 10
+      ),
+      affiliate_link: aff.affiliate_link || buildDefaultAffiliateLink(code),
       password: "",
     });
     setModalOpen(true);
@@ -608,6 +1039,16 @@ export default function AdminDashboard() {
     e.preventDefault();
     setSaving(true);
     try {
+      const parsedRate =
+        form.commission_rate.trim() === "" ? 0 : Number(form.commission_rate);
+      const safeRate = Number.isFinite(parsedRate) ? parsedRate : 0;
+      const rateChanged =
+        editing !== null && Number(editing.commission_rate) !== safeRate;
+
+      const finalAffiliateLink =
+        form.affiliate_link.trim() ||
+        buildDefaultAffiliateLink(form.discount_code);
+
       const res = await fetch("/api/admin/affiliates", {
         method: editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -618,16 +1059,16 @@ export default function AdminDashboard() {
                 name: form.name,
                 email: form.email,
                 discount_code: form.discount_code,
-                commission_rate: Number(form.commission_rate),
-                affiliate_link: form.affiliate_link,
+                commission_rate: safeRate,
+                affiliate_link: finalAffiliateLink,
                 password: form.password || undefined,
               }
             : {
                 name: form.name,
                 email: form.email,
                 discount_code: form.discount_code,
-                commission_rate: Number(form.commission_rate),
-                affiliate_link: form.affiliate_link,
+                commission_rate: safeRate,
+                affiliate_link: finalAffiliateLink,
               }
         ),
       });
@@ -640,6 +1081,16 @@ export default function AdminDashboard() {
       if (!editing && data.credentials) {
         setNewCreds(data.credentials);
       }
+
+      if (rateChanged) {
+        setSyncingShopify(true);
+        try {
+          await fetch("/api/admin/sync-shopify", { method: "POST" });
+        } finally {
+          setSyncingShopify(false);
+        }
+      }
+
       await fetchAll();
     } finally {
       setSaving(false);
@@ -666,38 +1117,140 @@ export default function AdminDashboard() {
     }
   }
 
-  async function handleMarkAsPaid(
+  async function payCommissionOnly(
     affiliateId: string,
     name: string,
-    amount: number
-  ) {
+    amount: number,
+    skipConfirm = false
+  ): Promise<boolean> {
     if (
+      !skipConfirm &&
       !confirm(
-        `هل أنت متأكد من تأكيد دفع عمولة "${name}" بمبلغ ${amount.toLocaleString()} ج.م عن الفترة (${fromDate} إلى ${toDate})؟`
+        `هل أنت متأكد من تأكيد صرف عمولة "${name}" بمبلغ ${amount.toLocaleString()} ج.م عن الفترة (${fromDate} إلى ${toDate})؟`
       )
     ) {
-      return;
+      return false;
     }
 
-    setPayingId(affiliateId);
     const [year, month] = fromDate.split("-").map(Number);
-
     const res = await fetch("/api/admin/payout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ affiliateId, year, month }),
     });
 
-    if (res.ok) {
-      await fetchAll();
-    } else {
-      alert("حدث خطأ أثناء تحديث حالة الدفع");
+    if (!res.ok) {
+      alert("حدث خطأ أثناء صرف العمولة");
+      return false;
     }
-    setPayingId(null);
+    return true;
+  }
+
+  async function payBonusOnly(
+    bonusIds: string[],
+    name: string,
+    amount: number,
+    skipConfirm = false
+  ): Promise<boolean> {
+    if (bonusIds.length === 0) return true;
+    if (
+      !skipConfirm &&
+      !confirm(
+        `هل أنت متأكد من تأكيد صرف بونص "${name}" بمبلغ ${amount.toLocaleString()} ج.م؟`
+      )
+    ) {
+      return false;
+    }
+
+    const results = await Promise.all(
+      bonusIds.map((id) =>
+        fetch("/api/admin/bonuses", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        })
+      )
+    );
+
+    if (results.some((r) => !r.ok)) {
+      alert("حدث خطأ أثناء صرف البونص");
+      return false;
+    }
+    return true;
+  }
+
+  async function handlePayoutAction(
+    mode: "commission" | "bonus" | "both",
+    row: {
+      id: string;
+      name: string;
+      unpaidCommission: number;
+      unpaidBonuses: number;
+      unpaidBonusIds: string[];
+    }
+  ) {
+    if (mode === "both") {
+      if (
+        !confirm(
+          `هل أنت متأكد من صرف العمولة (${row.unpaidCommission.toLocaleString()} ج.م) والبونص (${row.unpaidBonuses.toLocaleString()} ج.م) لـ "${row.name}"؟`
+        )
+      ) {
+        return;
+      }
+      setPayingKey(`${row.id}:both`);
+      try {
+        const commOk = await payCommissionOnly(
+          row.id,
+          row.name,
+          row.unpaidCommission,
+          true
+        );
+        if (!commOk) return;
+        const bonusOk = await payBonusOnly(
+          row.unpaidBonusIds,
+          row.name,
+          row.unpaidBonuses,
+          true
+        );
+        if (!bonusOk) return;
+        await fetchAll();
+      } finally {
+        setPayingKey(null);
+      }
+      return;
+    }
+
+    if (mode === "commission") {
+      setPayingKey(`${row.id}:commission`);
+      try {
+        const ok = await payCommissionOnly(
+          row.id,
+          row.name,
+          row.unpaidCommission
+        );
+        if (ok) await fetchAll();
+      } finally {
+        setPayingKey(null);
+      }
+      return;
+    }
+
+    setPayingKey(`${row.id}:bonus`);
+    try {
+      const ok = await payBonusOnly(
+        row.unpaidBonusIds,
+        row.name,
+        row.unpaidBonuses
+      );
+      if (ok) await fetchAll();
+    } finally {
+      setPayingKey(null);
+    }
   }
 
   function handleExportSummary() {
     const headers = [
+      "الترتيب",
       "اسم المسوّق",
       "البريد الإلكتروني",
       "كود الخصم",
@@ -713,7 +1266,8 @@ export default function AdminDashboard() {
       "المتبقي للدفع (عمولات)",
       "المتبقي للدفع (بونص)",
     ];
-    const rows = filteredAndSortedSummary.map((s) => [
+    const rows = filteredAndSortedSummary.map((s, idx) => [
+      idx + 1,
       s.name,
       s.email,
       s.discount_code,
@@ -742,23 +1296,35 @@ export default function AdminDashboard() {
       "المنتجات",
       "مبلغ الطلب",
       "العمولة",
-      "حالة التوصيل",
+      "حالة الطلب",
       "حالة الصرف",
     ];
-    const rows = monthOrders.map((o) => {
+    const rows = allRangeOrders.map((o) => {
       const aff = affMap.get(o.affiliate_id);
       const products = (o.items || [])
         .map((i) => `${i.title} (x${i.quantity})`)
         .join(" | ");
+      const stLabel =
+        o.status === "paid"
+          ? "تم التسليم"
+          : o.status === "pending"
+          ? "في الشحن (اتشحن)"
+          : o.status === "unfulfilled"
+          ? "بانتظار بوسطة"
+          : o.status === "cancelled"
+          ? "ملغي"
+          : "مرتجع";
       return [
         o.order_number,
-        new Date(o.created_at).toLocaleDateString("ar-EG"),
+        new Date(o.created_at).toLocaleDateString("ar-EG", {
+          timeZone: "Africa/Cairo",
+        }),
         aff?.name || "",
         aff?.discount_code || "",
         products,
         o.total_price,
         o.commission_amount,
-        o.status === "paid" ? "تم التسليم" : "قيد التوصيل",
+        stLabel,
         o.payout_status === "paid" ? "تم الدفع" : "لم يتم الدفع",
       ];
     });
@@ -776,45 +1342,60 @@ export default function AdminDashboard() {
   return (
     <div dir="rtl" className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/logo.png"
               alt="EZE-HEALTH"
-              className="h-9 w-auto object-contain"
+              className="h-8 sm:h-9 w-auto object-contain shrink-0"
             />
-            <h1 className="text-lg font-extrabold text-slate-900">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
               لوحة إدارة EZE-HEALTH
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+            <button
+              disabled={syncingShopify}
+              onClick={handleSyncShopify}
+              className="flex items-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-1.5 rounded-xl text-xs font-bold transition disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-4 h-4 shrink-0 ${
+                  syncingShopify ? "animate-spin" : ""
+                }`}
+              />
+              <span>
+                {syncingShopify ? "جاري المزامنة..." : "مزامنة شوبيفاي"}
+              </span>
+            </button>
+
             <button
               onClick={() => {
                 setAnnForm({ title: "", message: "" });
                 setAnnModalOpen(true);
               }}
-              className="flex items-center gap-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
+              className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
             >
-              <Megaphone className="w-4 h-4" />
-              إدارة الإعلانات ({announcements.length}/5)
+              <Megaphone className="w-4 h-4 shrink-0" />
+              <span>الإعلانات ({announcements.length}/5)</span>
             </button>
 
-            <div className="flex items-center gap-2 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200 text-xs">
-              <Calendar className="w-4 h-4 text-slate-500" />
+            <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs">
+              <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span className="text-slate-500 font-bold">من</span>
               <input
                 type="date"
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
-                className="bg-transparent font-semibold text-slate-700 focus:outline-none"
+                className="bg-transparent font-semibold text-slate-700 focus:outline-none w-[105px] sm:w-auto"
               />
               <span className="text-slate-500 font-bold">إلى</span>
               <input
                 type="date"
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
-                className="bg-transparent font-semibold text-slate-700 focus:outline-none"
+                className="bg-transparent font-semibold text-slate-700 focus:outline-none w-[105px] sm:w-auto"
               />
             </div>
 
@@ -823,7 +1404,7 @@ export default function AdminDashboard() {
                 await supabase.auth.signOut();
                 router.push("/login");
               }}
-              className="p-2 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition"
+              className="p-2 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition shrink-0"
               title="تسجيل الخروج"
             >
               <LogOut className="w-5 h-5" />
@@ -832,86 +1413,172 @@ export default function AdminDashboard() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-        {/* Top KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-5 sm:space-y-6">
+        {/* Financial KPIs — العمولات والبونص مفصولين */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium text-slate-500">
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
                 إجمالي المبيعات المسلمة
               </span>
               <DollarSign className="w-5 h-5 text-indigo-600" />
             </div>
-            <p className="text-2xl font-extrabold text-slate-900">
+            <p className="text-xl sm:text-2xl font-extrabold text-slate-900">
               {totals.sales.toLocaleString()}{" "}
               <span className="text-xs font-medium text-slate-400">ج.م</span>
             </p>
           </div>
 
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium text-slate-500">
-                مستحقات للدفع (عمولات + بونص)
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
+                مستحقات العمولات
               </span>
               <Clock className="w-5 h-5 text-amber-600" />
             </div>
-            <p className="text-2xl font-extrabold text-amber-600">
-              {totals.unpaid.toLocaleString()}{" "}
+            <p className="text-xl sm:text-2xl font-extrabold text-amber-600">
+              {totals.unpaidComm.toLocaleString()}{" "}
               <span className="text-xs font-medium text-amber-400">ج.م</span>
             </p>
           </div>
 
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium text-slate-500">
-                تم صرفه (عمولات + بونص)
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
+                مستحقات البونص
               </span>
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              <Gift className="w-5 h-5 text-purple-600" />
             </div>
-            <p className="text-2xl font-extrabold text-emerald-600">
-              {totals.paid.toLocaleString()}{" "}
-              <span className="text-xs font-medium text-emerald-400">ج.م</span>
+            <p className="text-xl sm:text-2xl font-extrabold text-purple-600">
+              {totals.unpaidBonus.toLocaleString()}{" "}
+              <span className="text-xs font-medium text-purple-400">ج.م</span>
             </p>
           </div>
 
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium text-slate-500">
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
+                تم صرفه (عمولات / بونص)
+              </span>
+              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+            </div>
+            <p className="text-xl sm:text-2xl font-extrabold text-emerald-600">
+              {totals.paidComm.toLocaleString()}{" "}
+              <span className="text-xs font-medium text-emerald-400">ج.م</span>
+            </p>
+            <p className="text-[11px] font-bold text-purple-600 mt-1">
+              بونص مصروف: {totals.paidBonus.toLocaleString()} ج.م
+            </p>
+          </div>
+
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
                 هدايا المسوّقين ({totals.giftsCount} هدية)
               </span>
               <Package className="w-5 h-5 text-pink-600" />
             </div>
-            <p className="text-2xl font-extrabold text-pink-600">
+            <p className="text-xl sm:text-2xl font-extrabold text-pink-600">
               {totals.giftsCost.toLocaleString()}{" "}
               <span className="text-xs font-medium text-pink-400">ج.م</span>
             </p>
           </div>
         </div>
 
+        {/* Orders Overview Summary Bar */}
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ShoppingBag className="w-5 h-5 text-indigo-600" />
+              <h2 className="font-bold text-slate-900 text-sm sm:text-base">
+                إحصائيات أوردرات الفترة ({fromDate} إلى {toDate})
+              </h2>
+            </div>
+            <span className="text-xs font-bold text-slate-500">
+              كل الأكواد مجتمعة
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+              <span className="text-xs font-semibold text-slate-500">
+                إجمالي الأوردرات الكلي
+              </span>
+              <p className="text-2xl font-extrabold text-slate-900 mt-1">
+                {orderStats.total.toLocaleString()}{" "}
+                <span className="text-xs font-medium text-slate-400">أوردر</span>
+              </p>
+            </div>
+
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5">
+              <span className="text-xs font-semibold text-emerald-800">
+                تم التسليم
+              </span>
+              <div className="flex items-baseline gap-2 mt-1">
+                <p className="text-2xl font-extrabold text-emerald-700">
+                  {orderStats.delivered.toLocaleString()}
+                </p>
+                {orderStats.total > 0 && (
+                  <span className="text-xs font-bold text-emerald-600">
+                    (
+                    {Math.round(
+                      (orderStats.delivered / orderStats.total) * 100
+                    )}
+                    %)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5">
+              <span className="text-xs font-semibold text-amber-800">
+                في الشحن / بانتظار بوسطة
+              </span>
+              <p className="text-2xl font-extrabold text-amber-700 mt-1">
+                {orderStats.totalInTransit.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-amber-700 mt-0.5">
+                {orderStats.inShipping} اتشحن • {orderStats.awaitingBosta}{" "}
+                بانتظار بوسطة
+              </p>
+            </div>
+
+            <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3.5">
+              <span className="text-xs font-semibold text-rose-800">
+                ملغي / مرتجع
+              </span>
+              <p className="text-2xl font-extrabold text-rose-700 mt-1">
+                {orderStats.cancelledOrRefunded.toLocaleString()}{" "}
+                <span className="text-xs font-medium text-rose-400">أوردر</span>
+              </p>
+            </div>
+          </div>
+        </div>
+
         {/* Actions & Table */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="p-5 border-b border-slate-200 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">
+          <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Users className="w-5 h-5 text-indigo-600" />
-                <h2 className="font-bold text-slate-900">
+                <h2 className="font-bold text-slate-900 text-sm sm:text-base">
                   ملخص المسوّقين ({filteredAndSortedSummary.length} /{" "}
                   {affiliates.length})
                 </h2>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
                 <button
                   onClick={openAddModal}
-                  className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition"
+                  className="flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-xl text-xs font-bold transition"
                 >
-                  <Plus className="w-4 h-4" />
-                  إضافة مسوّق جديد
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>إضافة مسوّق</span>
                 </button>
 
-                <label className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  {importing ? "جاري الاستيراد..." : "استيراد (CSV)"}
+                <label className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer">
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span>{importing ? "جاري..." : "استيراد CSV"}</span>
                   <input
                     type="file"
                     accept=".csv"
@@ -923,25 +1590,36 @@ export default function AdminDashboard() {
 
                 <button
                   onClick={handleExportSummary}
-                  className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-xl text-xs font-bold transition"
+                  className="flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3 py-2 rounded-xl text-xs font-bold transition"
                 >
-                  <Download className="w-4 h-4" />
-                  تصدير الملخص
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>تصدير الملخص</span>
                 </button>
 
                 <button
                   onClick={handleExportDetailedOrders}
-                  className="flex items-center gap-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-4 py-2 rounded-xl text-xs font-bold transition"
+                  className="flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold transition"
                 >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  تصدير الطلبات
+                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                  <span>تصدير الطلبات</span>
+                </button>
+
+                <button
+                  disabled={exportingBosta}
+                  onClick={handleExportBostaGifts}
+                  className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 bg-pink-600 hover:bg-pink-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50"
+                >
+                  <Package className="w-4 h-4 shrink-0" />
+                  <span>
+                    {exportingBosta ? "جاري التجهيز..." : "شيت بوسطة للهدايا"}
+                  </span>
                 </button>
               </div>
             </div>
 
-            {/* Search & Sort Bar */}
-            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100">
-              <div className="relative flex-1 min-w-[220px]">
+            {/* Search, Sort & Quick Selection / PDF Export Bar */}
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 pt-2 border-t border-slate-100">
+              <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -952,180 +1630,321 @@ export default function AdminDashboard() {
                 />
               </div>
 
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-                <ArrowUpDown className="w-4 h-4 text-slate-500" />
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortOption)}
-                  className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none"
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 sm:py-1.5">
+                  <ArrowUpDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                    className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none"
+                  >
+                    <option value="default">الترتيب الافتراضي (الأحدث)</option>
+                    <option value="usage_desc">الأعلى استخداماً للكود</option>
+                    <option value="usage_asc">الأقل استخداماً للكود</option>
+                    <option value="comm_desc">الأعلى عمولة</option>
+                    <option value="comm_asc">الأقل عمولة</option>
+                    <option value="sales_desc">الأعلى مبيعات</option>
+                    <option value="sales_asc">الأقل مبيعات</option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => selectTopN(5)}
+                  className="flex items-center gap-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-slate-700 border border-slate-200 px-2.5 py-2 rounded-xl text-xs font-bold transition"
+                  title="تحديد أول 5 حسب الترتيب الحالي"
                 >
-                  <option value="default">الترتيب الافتراضي (الأحدث)</option>
-                  <option value="usage_desc">الأعلى استخداماً للكود</option>
-                  <option value="usage_asc">الأقل استخداماً للكود</option>
-                  <option value="comm_desc">الأعلى عمولة</option>
-                  <option value="comm_asc">الأقل عمولة</option>
-                  <option value="sales_desc">الأعلى مبيعات</option>
-                  <option value="sales_asc">الأقل مبيعات</option>
-                </select>
+                  <ListOrdered className="w-3.5 h-3.5 shrink-0" />
+                  <span>أول 5</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => selectTopN(10)}
+                  className="flex items-center gap-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-slate-700 border border-slate-200 px-2.5 py-2 rounded-xl text-xs font-bold transition"
+                  title="تحديد أول 10 حسب الترتيب الحالي"
+                >
+                  <ListOrdered className="w-3.5 h-3.5 shrink-0" />
+                  <span>أول 10</span>
+                </button>
+
+                {selectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="px-2.5 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition"
+                  >
+                    إلغاء ({selectedIds.length})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleDownloadSelectedPdf}
+                  className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition shadow-sm"
+                >
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span>
+                    تحميل PDF{" "}
+                    {selectedIds.length > 0 ? `(${selectedIds.length})` : ""}
+                  </span>
+                </button>
               </div>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-right">
+          <div className="w-full">
+            <table className="w-full table-auto text-xs text-right">
               <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                 <tr>
-                  <th className="p-4 font-semibold">المسوّق (اضغط للتقرير)</th>
-                  <th className="p-4 font-semibold">الكود</th>
-                  <th className="p-4 font-semibold">الاستخدام</th>
-                  <th className="p-4 font-semibold">الطلبات</th>
-                  <th className="p-4 font-semibold">المبيعات</th>
-                  <th className="p-4 font-semibold">العمولة</th>
-                  <th className="p-4 font-semibold">البونص</th>
-                  <th className="p-4 font-semibold">الهدايا</th>
-                  <th className="p-4 font-semibold">المتبقي</th>
-                  <th className="p-4 font-semibold">الصرف</th>
-                  <th className="p-4 font-semibold">إدارة</th>
+                  <th className="p-2.5 sm:p-3 font-semibold w-9 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label="تحديد الكل"
+                      checked={
+                        filteredAndSortedSummary.length > 0 &&
+                        filteredAndSortedSummary.every((r) =>
+                          selectedSet.has(r.id)
+                        )
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedIds(
+                            filteredAndSortedSummary.map((r) => r.id)
+                          );
+                        } else {
+                          setSelectedIds([]);
+                        }
+                      }}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                    />
+                  </th>
+                  <th className="p-2.5 sm:p-3 font-semibold w-10 text-center">
+                    #
+                  </th>
+                  <th className="p-2.5 sm:p-3 font-semibold">المسوّق</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">الكود</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">الاستخدام</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">الطلبات</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">المبيعات</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">العمولة</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">البونص</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">الهدايا</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">
+                    المتبقي (عمولة / بونص)
+                  </th>
+                  <th className="p-2.5 sm:p-3 font-semibold">الصرف</th>
+                  <th className="p-2.5 sm:p-3 font-semibold">إدارة</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredAndSortedSummary.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={11}
+                      colSpan={13}
                       className="p-8 text-center text-slate-400 font-medium"
                     >
                       لا توجد نتائج مطابقة للبحث
                     </td>
                   </tr>
                 ) : (
-                  filteredAndSortedSummary.map((row) => (
-                    <tr
-                      key={row.id}
-                      className="hover:bg-slate-50/70 transition"
-                    >
-                      <td className="p-4">
-                        <button
-                          onClick={() => setReportAffiliate(row)}
-                          className="text-right group"
-                        >
-                          <div className="font-bold text-indigo-700 group-hover:underline flex items-center gap-1.5">
-                            {row.name}
-                            {row.paymentMethods.length > 0 && (
-                              <span
-                                title={`مسجل ${row.paymentMethods.length} وسيلة دفع`}
-                                className="text-emerald-600 inline-flex items-center gap-0.5 text-[11px] font-extrabold"
-                              >
-                                <CreditCard className="w-3.5 h-3.5" />
-                                ({row.paymentMethods.length})
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {row.email} • {row.commission_rate}%
-                          </div>
-                        </button>
-                      </td>
-                      <td className="p-4">
-                        <span className="px-2.5 py-1 bg-slate-100 rounded-lg font-mono font-bold text-xs text-slate-800">
-                          {row.discount_code}
-                        </span>
-                      </td>
-                      <td className="p-4 font-extrabold text-slate-900">
-                        {row.usageCount} مرة
-                      </td>
-                      <td className="p-4">
-                        <div className="font-semibold text-slate-900">
-                          {row.ordersCount} مسلّم
-                        </div>
-                        {row.pendingOrdersCount > 0 && (
-                          <div className="text-xs text-amber-600 flex items-center gap-1">
-                            <Truck className="w-3 h-3" />
-                            {row.pendingOrdersCount} شحن
-                          </div>
-                        )}
-                      </td>
-                      <td className="p-4 font-semibold">
-                        {row.totalSales.toLocaleString()} ج.م
-                      </td>
-                      <td className="p-4 font-bold text-slate-900">
-                        {row.totalCommission.toLocaleString()} ج.م
-                      </td>
-                      <td className="p-4 font-bold text-purple-600">
-                        {row.totalBonuses > 0
-                          ? `${row.totalBonuses.toLocaleString()} ج.م`
-                          : "—"}
-                      </td>
-                      <td className="p-4 text-xs">
-                        {row.giftsCount > 0 ? (
-                          <div>
-                            <span className="font-bold text-pink-600">
-                              {row.giftsCount} هدية
-                            </span>
-                            <div className="text-slate-500">
-                              ({row.giftsCost.toLocaleString()} ج.م)
+                  filteredAndSortedSummary.map((row, idx) => {
+                    const isChecked = selectedSet.has(row.id);
+                    const hasUnpaidComm = row.unpaidCommission > 0;
+                    const hasUnpaidBonus = row.unpaidBonuses > 0;
+                    const isBusy = payingKey?.startsWith(`${row.id}:`);
+
+                    return (
+                      <tr
+                        key={row.id}
+                        className={`transition ${
+                          isChecked
+                            ? "bg-indigo-50/50 hover:bg-indigo-50/80"
+                            : "hover:bg-slate-50/70"
+                        }`}
+                      >
+                        <td className="p-2.5 sm:p-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleRowSelection(row.id)}
+                            aria-label={`تحديد ${row.name}`}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          />
+                        </td>
+                        <td className="p-2.5 sm:p-3 text-center font-extrabold text-indigo-700">
+                          {idx + 1}
+                        </td>
+                        <td className="p-2.5 sm:p-3 break-words">
+                          <button
+                            onClick={() => openAffiliateReport(row)}
+                            className="text-right group"
+                          >
+                            <div className="font-bold text-indigo-700 group-hover:underline flex flex-wrap items-center gap-1">
+                              <span>{row.name}</span>
+                              {row.paymentMethods.length > 0 && (
+                                <span
+                                  title={`مسجل ${row.paymentMethods.length} وسيلة دفع`}
+                                  className="text-emerald-600 inline-flex items-center gap-0.5 text-[10px] font-extrabold"
+                                >
+                                  <CreditCard className="w-3 h-3" />
+                                  ({row.paymentMethods.length})
+                                </span>
+                              )}
                             </div>
-                          </div>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td className="p-4 font-extrabold text-amber-600">
-                        {(
-                          row.unpaidCommission + row.unpaidBonuses
-                        ).toLocaleString()}{" "}
-                        ج.م
-                      </td>
-                      <td className="p-4">
-                        {row.unpaidCommission > 0 ? (
-                          <button
-                            disabled={payingId === row.id}
-                            onClick={() =>
-                              handleMarkAsPaid(
-                                row.id,
-                                row.name,
-                                row.unpaidCommission
-                              )
-                            }
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50"
-                          >
-                            {payingId === row.id ? "..." : "صرف العمولة"}
+                            <div className="text-[11px] text-slate-500 break-all">
+                              {row.email} • {row.commission_rate}%
+                            </div>
                           </button>
-                        ) : row.isFullyPaid ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-600 text-xs font-bold">
-                            <CheckCircle2 className="w-4 h-4" /> تم الصرف
+                        </td>
+                        <td className="p-2.5 sm:p-3 break-words">
+                          <span className="px-2 py-0.5 bg-slate-100 rounded-lg font-mono font-bold text-[11px] text-slate-800">
+                            {row.discount_code}
                           </span>
-                        ) : (
-                          <span className="text-slate-400 text-xs">—</span>
-                        )}
-                      </td>
-                      <td className="p-4">
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => setReportAffiliate(row)}
-                            className="p-1.5 text-slate-500 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition"
-                            title="تقرير المسوّق والبونص والهدايا"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => openEditModal(row)}
-                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
-                            title="تعديل البيانات والعمولة والباسورد"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDelete(row)}
-                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                            title="حذف المسوّق"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="p-2.5 sm:p-3 font-extrabold text-slate-900">
+                          {row.usageCount} مرة
+                        </td>
+                        <td className="p-2.5 sm:p-3">
+                          <div className="font-semibold text-slate-900">
+                            {row.ordersCount} مسلّم
+                          </div>
+                          {row.pendingOrdersCount > 0 && (
+                            <div className="text-[11px] text-amber-600 flex items-center gap-1">
+                              <Truck className="w-3 h-3 shrink-0" />
+                              <span>{row.pendingOrdersCount} شحن</span>
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5 sm:p-3 font-semibold">
+                          {row.totalSales.toLocaleString()} ج.م
+                        </td>
+                        <td className="p-2.5 sm:p-3 font-bold text-slate-900">
+                          {row.totalCommission.toLocaleString()} ج.م
+                        </td>
+                        <td className="p-2.5 sm:p-3 font-bold text-purple-600">
+                          {row.totalBonuses > 0
+                            ? `${row.totalBonuses.toLocaleString()} ج.م`
+                            : "—"}
+                        </td>
+                        <td className="p-2.5 sm:p-3 text-[11px]">
+                          {row.giftsCount > 0 ? (
+                            <div>
+                              <span className="font-bold text-pink-600">
+                                {row.giftsCount} هدية
+                              </span>
+                              <div className="text-slate-500">
+                                ({row.giftsCost.toLocaleString()} ج.م)
+                              </div>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="p-2.5 sm:p-3">
+                          <div className="font-extrabold text-amber-600">
+                            عمولة: {row.unpaidCommission.toLocaleString()} ج.م
+                          </div>
+                          {row.unpaidBonuses > 0 && (
+                            <div className="text-[11px] font-bold text-purple-600">
+                              بونص: {row.unpaidBonuses.toLocaleString()} ج.م
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5 sm:p-3">
+                          {hasUnpaidComm && hasUnpaidBonus ? (
+                            <div className="flex flex-col gap-1">
+                              <button
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handlePayoutAction("commission", row)
+                                }
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold transition shadow-sm disabled:opacity-50"
+                              >
+                                {payingKey === `${row.id}:commission`
+                                  ? "..."
+                                  : "صرف العمولة"}
+                              </button>
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handlePayoutAction("bonus", row)}
+                                className="bg-purple-600 hover:bg-purple-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold transition shadow-sm disabled:opacity-50"
+                              >
+                                {payingKey === `${row.id}:bonus`
+                                  ? "..."
+                                  : "صرف البونص"}
+                              </button>
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handlePayoutAction("both", row)}
+                                className="bg-indigo-700 hover:bg-indigo-800 text-white px-2 py-1 rounded-lg text-[10px] font-bold transition shadow-sm disabled:opacity-50"
+                              >
+                                {payingKey === `${row.id}:both`
+                                  ? "..."
+                                  : "صرف العمولة والبونص"}
+                              </button>
+                            </div>
+                          ) : hasUnpaidComm ? (
+                            <button
+                              disabled={isBusy}
+                              onClick={() =>
+                                handlePayoutAction("commission", row)
+                              }
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold transition shadow-sm disabled:opacity-50"
+                            >
+                              {payingKey === `${row.id}:commission`
+                                ? "..."
+                                : "صرف العمولة"}
+                            </button>
+                          ) : hasUnpaidBonus ? (
+                            <button
+                              disabled={isBusy}
+                              onClick={() => handlePayoutAction("bonus", row)}
+                              className="bg-purple-600 hover:bg-purple-700 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold transition shadow-sm disabled:opacity-50"
+                            >
+                              {payingKey === `${row.id}:bonus`
+                                ? "..."
+                                : "صرف البونص"}
+                            </button>
+                          ) : row.isFullyPaid || row.hasPaidOutAnything ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-600 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> تم
+                              الصرف
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px] font-semibold">
+                              لا يوجد عمولة
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 sm:p-3">
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              onClick={() => openAffiliateReport(row)}
+                              className="p-1 text-slate-500 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition"
+                              title="تقرير المسوّق والبونص والهدايا"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => openEditModal(row)}
+                              className="p-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
+                              title="تعديل البيانات والعمولة والباسورد"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDelete(row)}
+                              className="p-1 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                              title="حذف المسوّق"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1133,7 +1952,7 @@ export default function AdminDashboard() {
         </div>
       </main>
 
-      {/* نافذة إدارة الإعلانات الثابتة (بحد أقصى 5) */}
+      {/* نافذة إدارة الإعلانات الثابتة */}
       {annModalOpen && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-xl">
@@ -1233,7 +2052,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* نافذة التقرير الكامل للمسوّق + بيانات الدفع + البونص + الهدايا */}
+      {/* نافذة التقرير الكامل للمسوّق */}
       {reportAffiliate && reportData && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-xl">
@@ -1258,12 +2077,113 @@ export default function AdminDashboard() {
               </button>
             </div>
 
-            {/* بيانات استلام العمولة (عرض كل الوسائل المسجلة حتى 3) */}
+            {/* تفصيل حالات أوردرات المسوّق في الفترة */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <span className="text-[11px] text-slate-500 font-semibold">
+                  الإجمالي الكلي
+                </span>
+                <p className="text-lg font-extrabold text-slate-900 mt-0.5">
+                  {reportData.totalCount}
+                </p>
+              </div>
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                <span className="text-[11px] text-emerald-700 font-semibold">
+                  تم التسليم (paid)
+                </span>
+                <p className="text-lg font-extrabold text-emerald-700 mt-0.5">
+                  {reportData.deliveredCount}
+                </p>
+              </div>
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                <span className="text-[11px] text-amber-700 font-semibold">
+                  في الشحن (pending)
+                </span>
+                <p className="text-lg font-extrabold text-amber-700 mt-0.5">
+                  {reportData.shippingCount}
+                </p>
+              </div>
+              <div className="bg-sky-50 border border-sky-200 rounded-xl p-3">
+                <span className="text-[11px] text-sky-700 font-semibold">
+                  بانتظار بوسطة
+                </span>
+                <p className="text-lg font-extrabold text-sky-700 mt-0.5">
+                  {reportData.unfulfilledCount}
+                </p>
+              </div>
+              <div className="col-span-2 sm:col-span-1 bg-rose-50 border border-rose-200 rounded-xl p-3">
+                <span className="text-[11px] text-rose-700 font-semibold">
+                  ملغي / مرتجع
+                </span>
+                <p className="text-lg font-extrabold text-rose-700 mt-0.5">
+                  {reportData.cancelledOrRefundedCount}
+                </p>
+              </div>
+            </div>
+
+            {/* بيانات شحن الهدايا */}
+            <div className="bg-pink-50/40 border border-pink-200 rounded-2xl p-4 space-y-2">
+              <div className="flex items-center gap-2 font-bold text-slate-800 text-sm">
+                <Package className="w-4 h-4 text-pink-600" />
+                <span>بيانات شحن الهدايا المسجلة:</span>
+              </div>
+              {reportData.shipping?.address ? (
+                <div className="text-xs text-slate-700 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <span className="text-slate-400">الاسم: </span>
+                    <span className="font-bold">
+                      {reportData.shipping.full_name}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">هاتف 1: </span>
+                    <span className="font-mono font-bold" dir="ltr">
+                      {reportData.shipping.phone1}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">هاتف 2: </span>
+                    <span className="font-mono font-bold" dir="ltr">
+                      {reportData.shipping.phone2}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">المدينة: </span>
+                    <span className="font-bold">{reportData.shipping.city}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">المنطقة: </span>
+                    <span className="font-bold">
+                      {reportData.shipping.area || "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">علامة مميزة: </span>
+                    <span className="font-bold">
+                      {reportData.shipping.landmark || "—"}
+                    </span>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <span className="text-slate-400">العنوان بالتفصيل: </span>
+                    <span className="font-bold">
+                      {reportData.shipping.address}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  لم يقم المسوّق بإضافة بيانات شحن الهدايا بعد.
+                </p>
+              )}
+            </div>
+
+            {/* بيانات استلام العمولة */}
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
               <div className="flex items-center gap-2 font-bold text-slate-800">
                 <CreditCard className="w-4 h-4 text-emerald-600" />
                 <span>
-                  وسائل استلام العمولة المسجلة ({reportData.paymentMethods.length}/3):
+                  وسائل استلام العمولة المسجلة (
+                  {reportData.paymentMethods.length}/3):
                 </span>
               </div>
               {reportData.paymentMethods.length > 0 ? (
@@ -1326,8 +2246,8 @@ export default function AdminDashboard() {
               )}
             </div>
 
-            {/* كروت ملخص المسوّق */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {/* كروت ملخص المسوّق — العمولات والبونص مفصولين */}
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <span className="text-xs text-slate-500">أوردرات الفترة</span>
                 <p className="text-lg font-extrabold text-slate-900 mt-1">
@@ -1337,23 +2257,34 @@ export default function AdminDashboard() {
                   {reportData.inTransitCount} قيد الشحن
                 </span>
               </div>
-              <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
-                <span className="text-xs text-emerald-700">
-                  تم دفعه (عمولات + بونص)
-                </span>
-                <p className="text-lg font-extrabold text-emerald-700 mt-1">
-                  {reportData.totalPaid.toLocaleString()} ج.م
-                </p>
-              </div>
               <div className="bg-amber-50 p-4 rounded-xl border border-amber-200">
                 <span className="text-xs text-amber-700">
-                  مستحق للدفع الآن
+                  عمولات مستحقة للدفع
                 </span>
                 <p className="text-lg font-extrabold text-amber-700 mt-1">
-                  {reportData.totalUnpaid.toLocaleString()} ج.م
+                  {reportData.unpaidComm.toLocaleString()} ج.م
                 </p>
               </div>
-              <div className="bg-pink-50 p-4 rounded-xl border border-pink-200">
+              <div className="bg-purple-50 p-4 rounded-xl border border-purple-200">
+                <span className="text-xs text-purple-700">
+                  بونص مستحق للدفع
+                </span>
+                <p className="text-lg font-extrabold text-purple-700 mt-1">
+                  {reportData.unpaidBonus.toLocaleString()} ج.م
+                </p>
+              </div>
+              <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
+                <span className="text-xs text-emerald-700">
+                  تم دفعه (عمولات)
+                </span>
+                <p className="text-lg font-extrabold text-emerald-700 mt-1">
+                  {reportData.paidComm.toLocaleString()} ج.م
+                </p>
+                <span className="text-[11px] font-bold text-purple-700">
+                  بونص مدفوع: {reportData.paidBonus.toLocaleString()} ج.م
+                </span>
+              </div>
+              <div className="col-span-2 md:col-span-1 bg-pink-50 p-4 rounded-xl border border-pink-200">
                 <span className="text-xs text-pink-700">
                   الهدايا ({reportData.giftsCount} هدية)
                 </span>
@@ -1445,7 +2376,7 @@ export default function AdminDashboard() {
               )}
             </div>
 
-            {/* قسم الهدايا (اسم الهدية × العدد × سعر القطعة) */}
+            {/* قسم الهدايا */}
             <div className="bg-pink-50/60 border border-pink-200 rounded-2xl p-4 space-y-4">
               <div className="flex items-center gap-2 font-bold text-pink-900">
                 <Package className="w-5 h-5 text-pink-600" />
@@ -1535,41 +2466,108 @@ export default function AdminDashboard() {
               )}
             </div>
 
-            {/* جدول أوردرات المسوّق */}
-            <div className="space-y-2">
-              <h4 className="font-bold text-slate-900">
-                أوردرات المسوّق خلال الفترة ({reportData.orders.length})
-              </h4>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-xs text-right">
+            {/* جدول أوردرات المسوّق مع الفلترة والترتيب */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900">
+                  أوردرات المسوّق خلال الفترة ({reportData.visibleOrders.length}{" "}
+                  / {reportData.orders.length})
+                </h4>
+
+                <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                  <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <select
+                    value={reportOrderSort}
+                    onChange={(e) =>
+                      setReportOrderSort(e.target.value as ReportOrderSort)
+                    }
+                    className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none"
+                  >
+                    <option value="date_desc">الترتيب: الأحدث أولاً</option>
+                    <option value="date_asc">الترتيب: الأقدم أولاً</option>
+                    <option value="status_delivered_first">
+                      تم التسليم أولاً
+                    </option>
+                    <option value="status_shipping_first">
+                      في الشحن أولاً
+                    </option>
+                    <option value="status_cancelled_first">
+                      الملغي / المرتجع أولاً
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  {
+                    key: "all" as const,
+                    label: `الكل (${reportData.totalCount})`,
+                  },
+                  {
+                    key: "paid" as const,
+                    label: `تم التسليم (${reportData.deliveredCount})`,
+                  },
+                  {
+                    key: "pending" as const,
+                    label: `في الشحن (${reportData.shippingCount})`,
+                  },
+                  {
+                    key: "unfulfilled" as const,
+                    label: `بانتظار بوسطة (${reportData.unfulfilledCount})`,
+                  },
+                  {
+                    key: "cancelled_refunded" as const,
+                    label: `ملغي / مرتجع (${reportData.cancelledOrRefundedCount})`,
+                  },
+                ].map((tab) => (
+                  <button
+                    key={tab.key}
+                    onClick={() => setReportOrderFilter(tab.key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      reportOrderFilter === tab.key
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="border border-slate-200 rounded-xl">
+                <table className="w-full table-auto text-xs text-right">
                   <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                     <tr>
                       <th className="p-3">رقم الطلب</th>
                       <th className="p-3">التاريخ</th>
                       <th className="p-3">قيمة الطلب</th>
                       <th className="p-3">العمولة</th>
-                      <th className="p-3">حالة الشحن (بوستا)</th>
+                      <th className="p-3">حالة الطلب</th>
                       <th className="p-3">حالة الصرف</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {reportData.orders.length === 0 ? (
+                    {reportData.visibleOrders.length === 0 ? (
                       <tr>
                         <td
                           colSpan={6}
                           className="p-6 text-center text-slate-400"
                         >
-                          لا توجد أوردرات في هذه الفترة
+                          لا توجد أوردرات مطابقة لهذا الفلتر في الفترة المحددة
                         </td>
                       </tr>
                     ) : (
-                      reportData.orders.map((o) => (
+                      reportData.visibleOrders.map((o) => (
                         <tr key={o.id}>
                           <td className="p-3 font-mono font-bold">
                             {o.order_number}
                           </td>
                           <td className="p-3 text-slate-500">
-                            {new Date(o.created_at).toLocaleDateString("ar-EG")}
+                            {new Date(o.created_at).toLocaleDateString(
+                              "ar-EG",
+                              { timeZone: "Africa/Cairo" }
+                            )}
                           </td>
                           <td className="p-3 font-semibold">
                             {Number(o.total_price).toLocaleString()} ج.م
@@ -1584,11 +2582,19 @@ export default function AdminDashboard() {
                               </span>
                             ) : o.status === "pending" ? (
                               <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">
-                                قيد التوصيل
+                                في الشحن (اتشحن)
+                              </span>
+                            ) : o.status === "unfulfilled" ? (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-bold">
+                                بانتظار بوسطة
+                              </span>
+                            ) : o.status === "cancelled" ? (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">
+                                ملغي
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">
-                                ملغي / مرتجع
+                              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
+                                مرتجع
                               </span>
                             )}
                           </td>
@@ -1684,12 +2690,22 @@ export default function AdminDashboard() {
                   <input
                     required
                     value={form.discount_code}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextCode = e.target.value.toUpperCase();
+                      const prevDefault = buildDefaultAffiliateLink(
+                        form.discount_code
+                      );
+                      const shouldAutoFill =
+                        !form.affiliate_link.trim() ||
+                        form.affiliate_link.trim() === prevDefault;
                       setForm({
                         ...form,
-                        discount_code: e.target.value.toUpperCase(),
-                      })
-                    }
+                        discount_code: nextCode,
+                        affiliate_link: shouldAutoFill
+                          ? buildDefaultAffiliateLink(nextCode)
+                          : form.affiliate_link,
+                      });
+                    }}
                     className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none focus:border-indigo-500"
                     placeholder="KARIM10"
                   />
@@ -1725,7 +2741,7 @@ export default function AdminDashboard() {
                     setForm({ ...form, affiliate_link: e.target.value })
                   }
                   className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 focus:outline-none focus:border-indigo-500 text-left"
-                  placeholder="https://eze-health.com/?ref=KARIM10"
+                  placeholder="https://eze-health.com/discount/gemy10"
                 />
               </div>
 

@@ -34,6 +34,14 @@ function generatePassword(length = 10) {
   return pass;
 }
 
+function parseCommissionRate(val: unknown, fallback = 10): number {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
 // 1. إضافة مسوّق جديد
 export async function POST(req: NextRequest) {
   if (!(await verifyAdmin())) {
@@ -51,6 +59,7 @@ export async function POST(req: NextRequest) {
   const cleanEmail = String(email || "").trim().toLowerCase();
   const cleanCode = String(discount_code || "").trim().toUpperCase();
   const finalPassword = String(password || "").trim() || generatePassword();
+  const safeRate = parseCommissionRate(commission_rate, 10);
 
   if (!name || !cleanEmail || !cleanCode) {
     return NextResponse.json(
@@ -81,7 +90,7 @@ export async function POST(req: NextRequest) {
     email: cleanEmail,
     role: "affiliate",
     discount_code: cleanCode,
-    commission_rate: Number(commission_rate) || 10,
+    commission_rate: safeRate,
     affiliate_link: affiliate_link?.trim() || null,
   });
 
@@ -122,8 +131,8 @@ export async function PATCH(req: NextRequest) {
   const supabaseAdmin = getAdminClient();
   const cleanEmail = email ? String(email).trim().toLowerCase() : undefined;
   const cleanPassword = password ? String(password).trim() : undefined;
+  const safeRate = parseCommissionRate(commission_rate, 0);
 
-  // تحديث الإيميل أو الباسورد في Supabase Auth لو الأدمن عدّلهم
   if (cleanEmail || cleanPassword) {
     const authUpdates: {
       email?: string;
@@ -149,7 +158,7 @@ export async function PATCH(req: NextRequest) {
   const dbUpdates: Record<string, any> = {
     name: name?.trim(),
     discount_code: discount_code?.trim().toUpperCase(),
-    commission_rate: Number(commission_rate),
+    commission_rate: safeRate,
     affiliate_link: affiliate_link?.trim() || null,
   };
   if (cleanEmail) dbUpdates.email = cleanEmail;
