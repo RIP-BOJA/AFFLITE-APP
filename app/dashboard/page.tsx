@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { BOSTA_GOVERNORATES } from "@/lib/bostaGovernorates";
 import {
   Copy,
   Check,
@@ -20,6 +21,7 @@ import {
   MapPin,
   X,
   MessageCircle,
+  Sparkles,
 } from "lucide-react";
 
 type PaymentMethodItem = {
@@ -83,6 +85,9 @@ const WHATSAPP_DEFAULT_TEXT = encodeURIComponent(
   "مرحباً بفريق دعم EZE-HEALTH، أحتاج مساعدة بخصوص حساب المسوّق."
 );
 
+const USAGE_TIER_STEP = 10;
+const USAGE_TIER_REWARD = 100;
+
 const EGYPTIAN_BANKS = [
   "البنك الأهلي المصري (NBE)",
   "بنك مصر (Banque Misr)",
@@ -113,8 +118,8 @@ const EGYPTIAN_BANKS = [
 
 const STATUS_MAP: Record<string, { label: string; cls: string }> = {
   unfulfilled: {
-    label: "بانتظار بوسطة",
-    cls: "bg-sky-50 text-sky-700 border-sky-200",
+    label: "في الشحن (اتشحن)",
+    cls: "bg-amber-50 text-amber-700 border-amber-200",
   },
   pending: {
     label: "في الشحن (اتشحن)",
@@ -160,6 +165,10 @@ function normalizePaymentMethods(info: PaymentInfo): PaymentMethodItem[] {
   if (!info) return [];
   if (Array.isArray(info)) return info.slice(0, 3);
   return [info];
+}
+
+function isValidElevenDigitPhone(value: string): boolean {
+  return /^\d{11}$/.test(value.trim());
 }
 
 export default function AffiliateDashboard() {
@@ -236,7 +245,7 @@ export default function AffiliateDashboard() {
     full_name: "",
     phone1: "",
     phone2: "",
-    city: "",
+    city: BOSTA_GOVERNORATES[0],
     area: "",
     address: "",
     landmark: "",
@@ -276,11 +285,16 @@ export default function AffiliateDashboard() {
 
   const hydrateShippingForm = useCallback(
     (ship: ShippingInfo | null | undefined, fallbackName?: string) => {
+      const matchedCity =
+        ship?.city && BOSTA_GOVERNORATES.includes(ship.city)
+          ? ship.city
+          : BOSTA_GOVERNORATES[0];
+
       setShipForm({
         full_name: ship?.full_name || fallbackName || "",
         phone1: ship?.phone1 || "",
         phone2: ship?.phone2 || "",
-        city: ship?.city || "",
+        city: matchedCity,
         area: ship?.area || "",
         address: ship?.address || "",
         landmark: ship?.landmark || "",
@@ -368,6 +382,11 @@ export default function AffiliateDashboard() {
 
   const filteredOrders = useMemo(() => {
     if (statusFilter === "all") return monthOrders;
+    if (statusFilter === "shipping") {
+      return monthOrders.filter(
+        (o) => o.status === "pending" || o.status === "unfulfilled"
+      );
+    }
     if (statusFilter === "cancelled_refunded") {
       return monthOrders.filter(
         (o) => o.status === "cancelled" || o.status === "refunded"
@@ -378,8 +397,9 @@ export default function AffiliateDashboard() {
 
   const stats = useMemo(() => {
     const delivered = monthOrders.filter((o) => o.status === "paid");
-    const shipping = monthOrders.filter((o) => o.status === "pending");
-    const unfulfilled = monthOrders.filter((o) => o.status === "unfulfilled");
+    const inTransit = monthOrders.filter(
+      (o) => o.status === "pending" || o.status === "unfulfilled"
+    );
     const cancelledOrRefunded = monthOrders.filter(
       (o) => o.status === "cancelled" || o.status === "refunded"
     );
@@ -392,7 +412,7 @@ export default function AffiliateDashboard() {
       .reduce((s, o) => s + Number(o.commission_amount), 0);
 
     const rate = Number(profile?.commission_rate || 0);
-    const pendingComm = [...shipping, ...unfulfilled].reduce(
+    const pendingComm = inTransit.reduce(
       (s, o) => s + Number(((Number(o.total_price) * rate) / 100).toFixed(2)),
       0
     );
@@ -404,13 +424,23 @@ export default function AffiliateDashboard() {
       .filter((b) => b.status === "unpaid")
       .reduce((s, b) => s + Number(b.amount), 0);
 
+    const usageCount = monthOrders.length;
+    const completedTiers = Math.floor(usageCount / USAGE_TIER_STEP);
+    const usageReward = completedTiers * USAGE_TIER_REWARD;
+    const remainderInTier = usageCount % USAGE_TIER_STEP;
+    const remainingForNextTier =
+      remainderInTier === 0 ? USAGE_TIER_STEP : USAGE_TIER_STEP - remainderInTier;
+    const totalUnpaidDue = usageReward + unpaidComm + unpaidBonuses;
+
     return {
-      usageCount: monthOrders.length,
+      usageCount,
+      completedTiers,
+      usageReward,
+      remainingForNextTier,
+      totalUnpaidDue,
       deliveredCount: delivered.length,
-      shippingCount: shipping.length,
-      unfulfilledCount: unfulfilled.length,
+      inTransitCount: inTransit.length,
       cancelledOrRefundedCount: cancelledOrRefunded.length,
-      inTransitCount: shipping.length + unfulfilled.length,
       paidComm,
       unpaidComm,
       paidBonuses,
@@ -424,36 +454,44 @@ export default function AffiliateDashboard() {
     const methodsToSave: PaymentMethodItem[] = [];
 
     if (enabledMethods.instapay) {
-      if (
-        !instapayData.instapay_address.trim() ||
-        !instapayData.account_name.trim()
-      ) {
+      const addr = instapayData.instapay_address.trim();
+      if (!addr || !instapayData.account_name.trim()) {
         alert(
           "يرجى إدخال عنوان/رقم InstaPay واسم صاحب الحساب الذي يظهر لنا عند التحويل"
+        );
+        return;
+      }
+      if (/^\d+$/.test(addr) && !isValidElevenDigitPhone(addr)) {
+        alert(
+          `⚠️ رقم هاتف InstaPay غير صحيح (أدخلت ${addr.length} رقم).\nيرجى التأكد أن رقم الهاتف مكون من 11 رقم بالضبط.`
         );
         return;
       }
       methodsToSave.push({
         method: "instapay",
         account_name: instapayData.account_name.trim(),
-        instapay_address: instapayData.instapay_address.trim(),
+        instapay_address: addr,
       });
     }
 
     if (enabledMethods.wallet) {
-      if (
-        !walletData.wallet_phone.trim() ||
-        !walletData.account_name.trim()
-      ) {
+      const walletPhone = walletData.wallet_phone.trim();
+      if (!walletPhone || !walletData.account_name.trim()) {
         alert(
           "يرجى إدخال رقم المحفظة واسم صاحب الحساب الذي يظهر لنا عند التحويل"
+        );
+        return;
+      }
+      if (!isValidElevenDigitPhone(walletPhone)) {
+        alert(
+          `⚠️ رقم المحفظة الإلكترونية غير صحيح (أدخلت ${walletPhone.length} رقم).\nيرجى التأكد أن رقم المحفظة مكون من 11 رقم بالضبط.`
         );
         return;
       }
       methodsToSave.push({
         method: "wallet",
         account_name: walletData.account_name.trim(),
-        wallet_phone: walletData.wallet_phone.trim(),
+        wallet_phone: walletPhone,
       });
     }
 
@@ -503,10 +541,13 @@ export default function AffiliateDashboard() {
 
   async function handleSaveShippingInfo(e: React.FormEvent) {
     e.preventDefault();
+    const p1 = shipForm.phone1.trim();
+    const p2 = shipForm.phone2.trim();
+
     if (
       !shipForm.full_name.trim() ||
-      !shipForm.phone1.trim() ||
-      !shipForm.phone2.trim() ||
+      !p1 ||
+      !p2 ||
       !shipForm.city.trim() ||
       !shipForm.address.trim()
     ) {
@@ -514,12 +555,26 @@ export default function AffiliateDashboard() {
       return;
     }
 
+    if (!isValidElevenDigitPhone(p1)) {
+      alert(
+        `⚠️ رقم الهاتف الأول غير صحيح (أدخلت ${p1.length} رقم).\nيرجى التأكد أن رقم الهاتف مكون من 11 رقم بالضبط.`
+      );
+      return;
+    }
+
+    if (!isValidElevenDigitPhone(p2)) {
+      alert(
+        `⚠️ رقم الهاتف الثاني غير صحيح (أدخلت ${p2.length} رقم).\nيرجى التأكد أن رقم الهاتف مكون من 11 رقم بالضبط.`
+      );
+      return;
+    }
+
     setSavingShip(true);
     try {
       const payload: ShippingInfo = {
         full_name: shipForm.full_name.trim(),
-        phone1: shipForm.phone1.trim(),
-        phone2: shipForm.phone2.trim(),
+        phone1: p1,
+        phone2: p2,
         city: shipForm.city.trim(),
         area: (shipForm.area || "").trim(),
         address: shipForm.address.trim(),
@@ -587,12 +642,12 @@ export default function AffiliateDashboard() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+          <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:flex-wrap sm:items-center sm:justify-end">
             <a
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1.5 bg-green-600 hover:bg-green-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-sm"
+              className="flex items-center justify-center gap-1.5 bg-green-600 hover:bg-green-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-sm"
             >
               <MessageCircle className="w-4 h-4 shrink-0" />
               <span>واتساب</span>
@@ -603,7 +658,7 @@ export default function AffiliateDashboard() {
                 hydrateShippingForm(profile?.shipping_info, profile?.name);
                 setShipModalOpen(true);
               }}
-              className="flex items-center gap-1.5 bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
+              className="flex items-center justify-center gap-1.5 bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
             >
               <MapPin className="w-4 h-4 shrink-0" />
               <span>{ship?.address ? "عنوان الهدايا" : "بيانات الشحن"}</span>
@@ -614,7 +669,7 @@ export default function AffiliateDashboard() {
                 hydratePaymentForm(profile?.payment_info ?? null);
                 setPayModalOpen(true);
               }}
-              className="flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
+              className="flex items-center justify-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
             >
               <CreditCard className="w-4 h-4 shrink-0" />
               <span>
@@ -624,7 +679,16 @@ export default function AffiliateDashboard() {
               </span>
             </button>
 
-            <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs w-full sm:w-auto justify-between sm:justify-start">
+            <button
+              onClick={handleLogout}
+              className="flex items-center justify-center gap-1 text-slate-500 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 sm:border-0 px-3 py-1.5 sm:p-2 rounded-xl transition shrink-0 text-xs font-bold"
+              title="تسجيل الخروج"
+            >
+              <LogOut className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="sm:hidden">خروج</span>
+            </button>
+
+            <div className="col-span-2 sm:col-span-1 flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs w-full sm:w-auto justify-between sm:justify-start">
               <div className="flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 <span className="text-slate-500 font-bold">من</span>
@@ -645,14 +709,6 @@ export default function AffiliateDashboard() {
                 />
               </div>
             </div>
-
-            <button
-              onClick={handleLogout}
-              className="p-2 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition shrink-0"
-              title="تسجيل الخروج"
-            >
-              <LogOut className="w-5 h-5" />
-            </button>
           </div>
         </div>
       </header>
@@ -752,7 +808,7 @@ export default function AffiliateDashboard() {
           )}
         </div>
 
-        {/* Orders Status Breakdown Bar (Matching DB & Shopify) */}
+        {/* Orders Status Breakdown Bar */}
         <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-bold text-slate-900 text-sm sm:text-base">
@@ -763,7 +819,7 @@ export default function AffiliateDashboard() {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
               <span className="text-[11px] font-semibold text-slate-500">
                 الإجمالي الكلي
@@ -775,7 +831,7 @@ export default function AffiliateDashboard() {
 
             <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3">
               <span className="text-[11px] font-semibold text-emerald-800">
-                تم التسليم (paid)
+                تم التسليم
               </span>
               <p className="text-xl font-extrabold text-emerald-700 mt-0.5">
                 {stats.deliveredCount}
@@ -784,23 +840,14 @@ export default function AffiliateDashboard() {
 
             <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3">
               <span className="text-[11px] font-semibold text-amber-800">
-                في الشحن (pending)
+                في الشحن
               </span>
               <p className="text-xl font-extrabold text-amber-700 mt-0.5">
-                {stats.shippingCount}
+                {stats.inTransitCount}
               </p>
             </div>
 
-            <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3">
-              <span className="text-[11px] font-semibold text-sky-800">
-                بانتظار بوسطة
-              </span>
-              <p className="text-xl font-extrabold text-sky-700 mt-0.5">
-                {stats.unfulfilledCount}
-              </p>
-            </div>
-
-            <div className="col-span-2 sm:col-span-1 bg-rose-50/70 border border-rose-200 rounded-xl p-3">
+            <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3">
               <span className="text-[11px] font-semibold text-rose-800">
                 ملغي / مرتجع
               </span>
@@ -847,7 +894,7 @@ export default function AffiliateDashboard() {
                 </span>
               </div>
               <div>
-                <span className="text-slate-400">المدينة / المنطقة: </span>
+                <span className="text-slate-400">المحافظة / المنطقة: </span>
                 <span className="font-bold">
                   {ship.city}
                   {ship.area ? ` — ${ship.area}` : ""}
@@ -926,8 +973,8 @@ export default function AffiliateDashboard() {
           </div>
         )}
 
-        {/* KPI Cards — العمولات والبونص مفصولين */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+        {/* KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs sm:text-sm font-medium text-slate-500">
@@ -943,10 +990,31 @@ export default function AffiliateDashboard() {
             {stats.inTransitCount > 0 && (
               <p className="text-xs text-amber-600 mt-1 flex items-center gap-1">
                 <Truck className="w-3.5 h-3.5" />
-                {stats.shippingCount} في الشحن • {stats.unfulfilledCount}{" "}
-                بانتظار بوسطة
+                {stats.inTransitCount} في الشحن
               </p>
             )}
+          </div>
+
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
+                مكافأة كل 10 استخدامات
+              </span>
+              <div className="w-9 h-9 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center">
+                <Sparkles className="w-5 h-5" />
+              </div>
+            </div>
+            <p className="text-2xl sm:text-3xl font-extrabold text-violet-700">
+              {stats.usageReward.toLocaleString()}{" "}
+              <span className="text-sm font-medium text-violet-400">ج.م</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {stats.completedTiers} شريحة مكتملة • باقي{" "}
+              <span className="font-bold text-violet-700">
+                {stats.remainingForNextTier}
+              </span>{" "}
+              استخدام للشريحة الجاية (+100 ج.م)
+            </p>
           </div>
 
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
@@ -984,6 +1052,26 @@ export default function AffiliateDashboard() {
             )}
           </div>
 
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-indigo-200 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
+                إجمالي (مكافأة 10 + عمولات + بونص)
+              </span>
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <Sparkles className="w-5 h-5" />
+              </div>
+            </div>
+            <p className="text-2xl sm:text-3xl font-extrabold text-indigo-700">
+              {stats.totalUnpaidDue.toLocaleString()}{" "}
+              <span className="text-sm font-medium text-indigo-400">ج.م</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              مكافأة 10: {stats.usageReward.toLocaleString()} + عمولات:{" "}
+              {stats.unpaidComm.toLocaleString()} + بونص:{" "}
+              {stats.unpaidBonuses.toLocaleString()}
+            </p>
+          </div>
+
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs sm:text-sm font-medium text-slate-500">
@@ -999,7 +1087,7 @@ export default function AffiliateDashboard() {
             </p>
           </div>
 
-          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm sm:col-span-2 lg:col-span-3">
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs sm:text-sm font-medium text-slate-500">
                 عمولات متوقعة (قبل التسليم)
@@ -1103,10 +1191,9 @@ export default function AffiliateDashboard() {
               {[
                 { key: "all", label: `الكل (${stats.usageCount})` },
                 { key: "paid", label: `تم التسليم (${stats.deliveredCount})` },
-                { key: "pending", label: `في الشحن (${stats.shippingCount})` },
                 {
-                  key: "unfulfilled",
-                  label: `بانتظار بوسطة (${stats.unfulfilledCount})`,
+                  key: "shipping",
+                  label: `في الشحن (${stats.inTransitCount})`,
                 },
                 {
                   key: "cancelled_refunded",
@@ -1128,14 +1215,13 @@ export default function AffiliateDashboard() {
             </div>
           </div>
 
-          <div className="w-full">
-            <table className="w-full table-auto text-xs text-right">
+          <div className="w-full overflow-x-auto lg:overflow-visible">
+            <table className="w-full min-w-[640px] lg:min-w-0 table-auto text-xs text-right">
               <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                 <tr>
                   <th className="p-2.5 sm:p-3 font-semibold">رقم الطلب</th>
                   <th className="p-2.5 sm:p-3 font-semibold">التاريخ</th>
                   <th className="p-2.5 sm:p-3 font-semibold">المنتجات</th>
-                  <th className="p-2.5 sm:p-3 font-semibold">المبلغ</th>
                   <th className="p-2.5 sm:p-3 font-semibold">عمولتك</th>
                   <th className="p-2.5 sm:p-3 font-semibold">حالة الطلب</th>
                   <th className="p-2.5 sm:p-3 font-semibold">حالة الصرف</th>
@@ -1145,7 +1231,7 @@ export default function AffiliateDashboard() {
                 {filteredOrders.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={6}
                       className="p-12 text-center text-slate-400 font-medium"
                     >
                       لا توجد طلبات مسجلة في هذه الفترة أو الفلتر
@@ -1165,10 +1251,10 @@ export default function AffiliateDashboard() {
                         key={order.id}
                         className="hover:bg-slate-50/70 transition"
                       >
-                        <td className="p-2.5 sm:p-3 font-bold text-slate-900">
+                        <td className="p-2.5 sm:p-3 font-bold text-slate-900 whitespace-nowrap">
                           {order.order_number}
                         </td>
-                        <td className="p-2.5 sm:p-3 text-slate-500">
+                        <td className="p-2.5 sm:p-3 text-slate-500 whitespace-nowrap">
                           {new Date(order.created_at).toLocaleDateString(
                             "ar-EG",
                             { timeZone: "Africa/Cairo" }
@@ -1186,10 +1272,7 @@ export default function AffiliateDashboard() {
                             ))}
                           </ul>
                         </td>
-                        <td className="p-2.5 sm:p-3 font-semibold text-slate-800">
-                          {Number(order.total_price).toLocaleString()} ج.م
-                        </td>
-                        <td className="p-2.5 sm:p-3 font-extrabold text-indigo-700">
+                        <td className="p-2.5 sm:p-3 font-extrabold text-indigo-700 whitespace-nowrap">
                           {order.status === "paid" ? (
                             `${Number(order.commission_amount).toLocaleString()} ج.م`
                           ) : order.status === "cancelled" ||
@@ -1203,7 +1286,7 @@ export default function AffiliateDashboard() {
                             </span>
                           )}
                         </td>
-                        <td className="p-2.5 sm:p-3">
+                        <td className="p-2.5 sm:p-3 whitespace-nowrap">
                           <span
                             className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
                               STATUS_MAP[order.status]?.cls ||
@@ -1213,7 +1296,7 @@ export default function AffiliateDashboard() {
                             {STATUS_MAP[order.status]?.label || order.status}
                           </span>
                         </td>
-                        <td className="p-2.5 sm:p-3">
+                        <td className="p-2.5 sm:p-3 whitespace-nowrap">
                           {order.status !== "paid" ? (
                             <span className="text-slate-400 text-xs">—</span>
                           ) : order.payout_status === "paid" ? (
@@ -1267,6 +1350,11 @@ export default function AffiliateDashboard() {
               </button>
             </div>
 
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 font-semibold">
+              ملاحظة: يجب أن يكون كل رقم هاتف مكون من{" "}
+              <span className="font-extrabold underline">11 رقم فقط</span>.
+            </div>
+
             <form onSubmit={handleSaveShippingInfo} className="space-y-3">
               <div>
                 <label className="text-xs font-bold text-slate-600">
@@ -1286,48 +1374,99 @@ export default function AffiliateDashboard() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-600">
-                    رقم الهاتف الأول (إجباري) *
+                    رقم الهاتف الأول (11 رقم) *
                   </label>
                   <input
                     required
+                    type="tel"
+                    inputMode="numeric"
                     value={shipForm.phone1}
                     onChange={(e) =>
-                      setShipForm({ ...shipForm, phone1: e.target.value })
+                      setShipForm({
+                        ...shipForm,
+                        phone1: e.target.value.replace(/\D/g, ""),
+                      })
                     }
-                    className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none focus:border-pink-500"
+                    className={`w-full border rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none ${
+                      shipForm.phone1.length > 11
+                        ? "border-rose-500 bg-rose-50/40"
+                        : "border-slate-200 focus:border-pink-500"
+                    }`}
                     placeholder="01xxxxxxxxx"
                   />
+                  <p
+                    className={`text-[11px] mt-1 font-semibold ${
+                      shipForm.phone1.length === 11
+                        ? "text-emerald-600"
+                        : shipForm.phone1.length > 11
+                        ? "text-rose-600"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    {shipForm.phone1.length}/11 رقم
+                    {shipForm.phone1.length > 11
+                      ? " — الرقم أطول من 11 رقم!"
+                      : ""}
+                  </p>
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-600">
-                    رقم الهاتف الثاني (إجباري) *
+                    رقم الهاتف الثاني (11 رقم) *
                   </label>
                   <input
                     required
+                    type="tel"
+                    inputMode="numeric"
                     value={shipForm.phone2}
                     onChange={(e) =>
-                      setShipForm({ ...shipForm, phone2: e.target.value })
+                      setShipForm({
+                        ...shipForm,
+                        phone2: e.target.value.replace(/\D/g, ""),
+                      })
                     }
-                    className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none focus:border-pink-500"
-                    placeholder="01xxxxxxxxx أو أرضي"
+                    className={`w-full border rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none ${
+                      shipForm.phone2.length > 11
+                        ? "border-rose-500 bg-rose-50/40"
+                        : "border-slate-200 focus:border-pink-500"
+                    }`}
+                    placeholder="01xxxxxxxxx"
                   />
+                  <p
+                    className={`text-[11px] mt-1 font-semibold ${
+                      shipForm.phone2.length === 11
+                        ? "text-emerald-600"
+                        : shipForm.phone2.length > 11
+                        ? "text-rose-600"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    {shipForm.phone2.length}/11 رقم
+                    {shipForm.phone2.length > 11
+                      ? " — الرقم أطول من 11 رقم!"
+                      : ""}
+                  </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-600">
-                    المدينة / المحافظة *
+                    المحافظة *
                   </label>
-                  <input
+                  <select
                     required
                     value={shipForm.city}
                     onChange={(e) =>
                       setShipForm({ ...shipForm, city: e.target.value })
                     }
-                    className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 focus:outline-none focus:border-pink-500"
-                    placeholder="مثلاً: القاهرة، الجيزة، الإسماعيلية"
-                  />
+                    className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-sm mt-1 focus:outline-none focus:border-pink-500"
+                  >
+                    {BOSTA_GOVERNORATES.map((gov) => (
+                      <option key={gov} value={gov}>
+                        {gov}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-600">
@@ -1403,11 +1542,10 @@ export default function AffiliateDashboard() {
             </div>
 
             <p className="text-xs text-slate-500 leading-relaxed">
-              يمكنك تفعيل وسيلة واحدة أو أكثر (بحد أقصى 3 وسائل)، وتأكد من كتابة{" "}
-              <span className="font-bold text-slate-800">
-                اسم صاحب الحساب الذي يظهر لنا أثناء التحويل
-              </span>{" "}
-              بدقة.
+              يمكنك تفعيل وسيلة واحدة أو أكثر (بحد أقصى 3 وسائل). في حال إدخال
+              رقم هاتف يجب أن يكون{" "}
+              <span className="font-bold text-slate-800">11 رقم فقط</span>، مع
+              كتابة اسم صاحب الحساب بدقة.
             </p>
 
             <form onSubmit={handleSavePaymentInfo} className="space-y-4">
@@ -1448,7 +1586,7 @@ export default function AffiliateDashboard() {
                   </p>
                   <div>
                     <label className="text-xs font-bold text-slate-600">
-                      رقم الهاتف أو لينك / عنوان InstaPay
+                      رقم الهاتف (11 رقم) أو عنوان InstaPay
                     </label>
                     <input
                       value={instapayData.instapay_address}
@@ -1458,9 +1596,30 @@ export default function AffiliateDashboard() {
                           instapay_address: e.target.value,
                         })
                       }
-                      className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-sm mt-1 focus:outline-none focus:border-emerald-500"
-                      placeholder="مثلاً: 010xxxxxxxx أو name@instapay"
+                      className={`w-full bg-white border rounded-xl p-2.5 text-sm mt-1 focus:outline-none ${
+                        /^\d+$/.test(instapayData.instapay_address.trim()) &&
+                        instapayData.instapay_address.trim().length > 11
+                          ? "border-rose-500 bg-rose-50/40"
+                          : "border-slate-200 focus:border-emerald-500"
+                      }`}
+                      placeholder="مثلاً: 010xxxxxxxx (11 رقم) أو name@instapay"
                     />
+                    <p
+                      className={`text-[11px] mt-1 font-semibold ${
+                        /^\d+$/.test(instapayData.instapay_address.trim()) &&
+                        instapayData.instapay_address.trim().length > 11
+                          ? "text-rose-600"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      {/^\d+$/.test(instapayData.instapay_address.trim())
+                        ? `${instapayData.instapay_address.trim().length}/11 رقم${
+                            instapayData.instapay_address.trim().length > 11
+                              ? " — رقم الهاتف يجب أن يكون 11 رقم فقط!"
+                              : ""
+                          }`
+                        : "رقم الهاتف 11 رقم فقط، أو عنوان InstaPay"}
+                    </p>
                   </div>
                   <div>
                     <label className="text-xs font-bold text-slate-600">
@@ -1488,19 +1647,39 @@ export default function AffiliateDashboard() {
                   </p>
                   <div>
                     <label className="text-xs font-bold text-slate-600">
-                      رقم المحفظة الإلكترونية (فودافون / أورانج / اتصالات / وي)
+                      رقم المحفظة الإلكترونية (11 رقم فقط)
                     </label>
                     <input
+                      type="tel"
+                      inputMode="numeric"
                       value={walletData.wallet_phone}
                       onChange={(e) =>
                         setWalletData({
                           ...walletData,
-                          wallet_phone: e.target.value,
+                          wallet_phone: e.target.value.replace(/\D/g, ""),
                         })
                       }
-                      className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none focus:border-emerald-500"
+                      className={`w-full bg-white border rounded-xl p-2.5 text-sm mt-1 font-mono focus:outline-none ${
+                        walletData.wallet_phone.length > 11
+                          ? "border-rose-500 bg-rose-50/40"
+                          : "border-slate-200 focus:border-emerald-500"
+                      }`}
                       placeholder="010xxxxxxxx"
                     />
+                    <p
+                      className={`text-[11px] mt-1 font-semibold ${
+                        walletData.wallet_phone.length === 11
+                          ? "text-emerald-600"
+                          : walletData.wallet_phone.length > 11
+                          ? "text-rose-600"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      {walletData.wallet_phone.length}/11 رقم
+                      {walletData.wallet_phone.length > 11
+                        ? " — الرقم أطول من 11 رقم!"
+                        : ""}
+                    </p>
                   </div>
                   <div>
                     <label className="text-xs font-bold text-slate-600">

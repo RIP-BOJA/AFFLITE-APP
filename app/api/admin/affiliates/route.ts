@@ -92,6 +92,7 @@ export async function POST(req: NextRequest) {
     discount_code: cleanCode,
     commission_rate: safeRate,
     affiliate_link: affiliate_link?.trim() || null,
+    plain_password: finalPassword,
   });
 
   if (dbErr) {
@@ -109,7 +110,7 @@ export async function POST(req: NextRequest) {
   });
 }
 
-// 2. تعديل بيانات المسوّق (الاسم، الإيميل، الكود، نسبة العمولة، اللينك، والباسورد اختياري)
+// 2. تعديل بيانات المسوّق
 export async function PATCH(req: NextRequest) {
   if (!(await verifyAdmin())) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
@@ -162,6 +163,7 @@ export async function PATCH(req: NextRequest) {
     affiliate_link: affiliate_link?.trim() || null,
   };
   if (cleanEmail) dbUpdates.email = cleanEmail;
+  if (cleanPassword) dbUpdates.plain_password = cleanPassword;
 
   const { error } = await supabaseAdmin
     .from("affiliates")
