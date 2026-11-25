@@ -543,15 +543,19 @@ export default function AffiliateDashboard() {
     e.preventDefault();
     const p1 = shipForm.phone1.trim();
     const p2 = shipForm.phone2.trim();
+    const areaTrimmed = (shipForm.area || "").trim();
 
     if (
       !shipForm.full_name.trim() ||
       !p1 ||
       !p2 ||
       !shipForm.city.trim() ||
+      !areaTrimmed ||
       !shipForm.address.trim()
     ) {
-      alert("يرجى إدخال الاسم ورقمين الهاتف والمدينة والعنوان بالتفصيل");
+      alert(
+        "يرجى إدخال الاسم ورقمين الهاتف والمدينة والمنطقة والعنوان بالتفصيل"
+      );
       return;
     }
 
@@ -576,7 +580,7 @@ export default function AffiliateDashboard() {
         phone1: p1,
         phone2: p2,
         city: shipForm.city.trim(),
-        area: (shipForm.area || "").trim(),
+        area: areaTrimmed,
         address: shipForm.address.trim(),
         landmark: (shipForm.landmark || "").trim(),
       };
@@ -1470,9 +1474,10 @@ export default function AffiliateDashboard() {
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-600">
-                    المنطقة
+                    المنطقة *
                   </label>
                   <input
+                    required
                     value={shipForm.area || ""}
                     onChange={(e) =>
                       setShipForm({ ...shipForm, area: e.target.value })

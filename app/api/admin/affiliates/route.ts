@@ -55,6 +55,8 @@ export async function POST(req: NextRequest) {
     commission_rate,
     password,
     affiliate_link,
+    shipping_info,
+    payment_info,
   } = await req.json();
   const cleanEmail = String(email || "").trim().toLowerCase();
   const cleanCode = String(discount_code || "").trim().toUpperCase();
@@ -93,6 +95,8 @@ export async function POST(req: NextRequest) {
     commission_rate: safeRate,
     affiliate_link: affiliate_link?.trim() || null,
     plain_password: finalPassword,
+    shipping_info: shipping_info ?? null,
+    payment_info: payment_info ?? null,
   });
 
   if (dbErr) {
@@ -124,7 +128,10 @@ export async function PATCH(req: NextRequest) {
     commission_rate,
     password,
     affiliate_link,
+    shipping_info,
+    payment_info,
   } = await req.json();
+
   if (!id) {
     return NextResponse.json({ error: "معرّف المسوّق مطلوب" }, { status: 400 });
   }
@@ -132,7 +139,6 @@ export async function PATCH(req: NextRequest) {
   const supabaseAdmin = getAdminClient();
   const cleanEmail = email ? String(email).trim().toLowerCase() : undefined;
   const cleanPassword = password ? String(password).trim() : undefined;
-  const safeRate = parseCommissionRate(commission_rate, 0);
 
   if (cleanEmail || cleanPassword) {
     const authUpdates: {
@@ -156,14 +162,25 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  const dbUpdates: Record<string, any> = {
-    name: name?.trim(),
-    discount_code: discount_code?.trim().toUpperCase(),
-    commission_rate: safeRate,
-    affiliate_link: affiliate_link?.trim() || null,
-  };
+  const dbUpdates: Record<string, any> = {};
+  if (name !== undefined) dbUpdates.name = String(name).trim();
+  if (discount_code !== undefined)
+    dbUpdates.discount_code = String(discount_code).trim().toUpperCase();
+  if (commission_rate !== undefined)
+    dbUpdates.commission_rate = parseCommissionRate(commission_rate, 0);
+  if (affiliate_link !== undefined)
+    dbUpdates.affiliate_link = String(affiliate_link || "").trim() || null;
+  if (shipping_info !== undefined) dbUpdates.shipping_info = shipping_info;
+  if (payment_info !== undefined) dbUpdates.payment_info = payment_info;
   if (cleanEmail) dbUpdates.email = cleanEmail;
   if (cleanPassword) dbUpdates.plain_password = cleanPassword;
+
+  if (Object.keys(dbUpdates).length === 0) {
+    return NextResponse.json(
+      { error: "لا توجد بيانات للتحديث" },
+      { status: 400 }
+    );
+  }
 
   const { error } = await supabaseAdmin
     .from("affiliates")
