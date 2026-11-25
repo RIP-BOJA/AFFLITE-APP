@@ -582,7 +582,7 @@ export default function AffiliateDashboard() {
     buildDefaultAffiliateLink(profile?.discount_code || "");
 
   return (
-    <div dir="rtl" className="min-h-screen bg-slate-50">
+    <div dir="rtl" className="min-h-screen bg-slate-50 overflow-x-hidden">
       {/* Header */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -1017,11 +1017,11 @@ export default function AffiliateDashboard() {
                     <p className="text-xs text-slate-600 mt-0.5">{b.reason}</p>
                   </div>
                   {b.status === "paid" ? (
-                    <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full">
+                    <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full whitespace-nowrap inline-block">
                       تم الصرف
                     </span>
                   ) : (
-                    <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2.5 py-1 rounded-full">
+                    <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2.5 py-1 rounded-full whitespace-nowrap inline-block">
                       مستحق
                     </span>
                   )}
@@ -1032,7 +1032,7 @@ export default function AffiliateDashboard() {
         )}
 
         {/* جدول الطلبات */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm max-w-full overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-bold text-slate-900">
@@ -1089,7 +1089,7 @@ export default function AffiliateDashboard() {
                 <button
                   key={tab.key}
                   onClick={() => setOrderFilter(tab.key)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
                     orderFilter === tab.key
                       ? "bg-indigo-600 text-white"
                       : "bg-slate-100 text-slate-600 hover:bg-slate-200"
@@ -1101,17 +1101,29 @@ export default function AffiliateDashboard() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[650px] text-sm text-right">
+          <div className="w-full max-w-full overflow-x-auto">
+            <table className="w-full min-w-[680px] text-sm text-right">
               <thead className="bg-slate-50 text-slate-500 text-xs border-b border-slate-200">
                 <tr>
-                  <th className="p-3.5 font-semibold">رقم الطلب</th>
-                  <th className="p-3.5 font-semibold">التاريخ</th>
+                  <th className="p-3.5 font-semibold whitespace-nowrap">
+                    رقم الطلب
+                  </th>
+                  <th className="p-3.5 font-semibold whitespace-nowrap">
+                    التاريخ
+                  </th>
                   <th className="p-3.5 font-semibold">المنتجات</th>
-                  <th className="p-3.5 font-semibold">الإجمالي</th>
-                  <th className="p-3.5 font-semibold">عمولتك</th>
-                  <th className="p-3.5 font-semibold">حالة الطلب</th>
-                  <th className="p-3.5 font-semibold">حالة الصرف</th>
+                  <th className="p-3.5 font-semibold whitespace-nowrap">
+                    الإجمالي
+                  </th>
+                  <th className="p-3.5 font-semibold whitespace-nowrap">
+                    عمولتك
+                  </th>
+                  <th className="p-3.5 font-semibold whitespace-nowrap">
+                    حالة الطلب
+                  </th>
+                  <th className="p-3.5 font-semibold whitespace-nowrap">
+                    حالة الصرف
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1127,10 +1139,10 @@ export default function AffiliateDashboard() {
                 ) : (
                   visibleOrders.map((o) => (
                     <tr key={o.id} className="hover:bg-slate-50/60">
-                      <td className="p-3.5 font-mono font-bold text-slate-900">
+                      <td className="p-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">
                         {o.order_number}
                       </td>
-                      <td className="p-3.5 text-slate-500 text-xs">
+                      <td className="p-3.5 text-slate-500 text-xs whitespace-nowrap">
                         {new Date(o.created_at).toLocaleDateString("ar-EG", {
                           timeZone: "Africa/Cairo",
                         })}
@@ -1140,44 +1152,44 @@ export default function AffiliateDashboard() {
                           .map((i) => `${i.title} (×${i.quantity})`)
                           .join("، ")}
                       </td>
-                      <td className="p-3.5 font-semibold">
+                      <td className="p-3.5 font-semibold whitespace-nowrap">
                         {Number(o.total_price).toLocaleString()} ج.م
                       </td>
-                      <td className="p-3.5 font-bold text-indigo-600">
+                      <td className="p-3.5 font-bold text-indigo-600 whitespace-nowrap">
                         {Number(o.commission_amount).toLocaleString()} ج.م
                       </td>
-                      <td className="p-3.5 text-xs">
+                      <td className="p-3.5 text-xs whitespace-nowrap">
                         {o.status === "paid" ? (
-                          <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold">
+                          <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold whitespace-nowrap inline-block">
                             تم التسليم
                           </span>
                         ) : o.status === "pending" ? (
-                          <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-700 font-bold">
+                          <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-700 font-bold whitespace-nowrap inline-block">
                             في الشحن (اتشحن)
                           </span>
                         ) : o.status === "unfulfilled" ? (
-                          <span className="px-2.5 py-1 rounded-full bg-sky-100 text-sky-700 font-bold">
+                          <span className="px-2.5 py-1 rounded-full bg-sky-100 text-sky-700 font-bold whitespace-nowrap inline-block">
                             بانتظار بوسطة
                           </span>
                         ) : o.status === "cancelled" ? (
-                          <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-bold">
+                          <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-bold whitespace-nowrap inline-block">
                             ملغي
                           </span>
                         ) : (
-                          <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-bold">
+                          <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-bold whitespace-nowrap inline-block">
                             مرتجع
                           </span>
                         )}
                       </td>
-                      <td className="p-3.5 text-xs">
+                      <td className="p-3.5 text-xs whitespace-nowrap">
                         {o.status !== "paid" ? (
                           <span className="text-slate-400">—</span>
                         ) : o.payout_status === "paid" ? (
-                          <span className="text-emerald-600 font-bold">
+                          <span className="text-emerald-600 font-bold whitespace-nowrap inline-block">
                             تم الصرف
                           </span>
                         ) : (
-                          <span className="text-amber-600 font-bold">
+                          <span className="text-amber-600 font-bold whitespace-nowrap inline-block">
                             بانتظار الصرف
                           </span>
                         )}
