@@ -1102,7 +1102,7 @@ export default function AffiliateDashboard() {
           </div>
 
           <div className="w-full max-w-full overflow-x-auto">
-            <table className="w-full min-w-[680px] text-sm text-right">
+            <table className="w-full min-w-[600px] text-sm text-right">
               <thead className="bg-slate-50 text-slate-500 text-xs border-b border-slate-200">
                 <tr>
                   <th className="p-3.5 font-semibold whitespace-nowrap">
@@ -1112,9 +1112,6 @@ export default function AffiliateDashboard() {
                     التاريخ
                   </th>
                   <th className="p-3.5 font-semibold">المنتجات</th>
-                  <th className="p-3.5 font-semibold whitespace-nowrap">
-                    الإجمالي
-                  </th>
                   <th className="p-3.5 font-semibold whitespace-nowrap">
                     عمولتك
                   </th>
@@ -1130,7 +1127,7 @@ export default function AffiliateDashboard() {
                 {visibleOrders.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={6}
                       className="p-10 text-center text-slate-400"
                     >
                       لا توجد طلبات مطابقة لهذا الفلتر في الفترة المحددة
@@ -1151,9 +1148,6 @@ export default function AffiliateDashboard() {
                         {(o.items || [])
                           .map((i) => `${i.title} (×${i.quantity})`)
                           .join("، ")}
-                      </td>
-                      <td className="p-3.5 font-semibold whitespace-nowrap">
-                        {Number(o.total_price).toLocaleString()} ج.م
                       </td>
                       <td className="p-3.5 font-bold text-indigo-600 whitespace-nowrap">
                         {Number(o.commission_amount).toLocaleString()} ج.م
