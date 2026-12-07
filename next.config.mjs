@@ -1,10 +1,13 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  reactStrictMode: true,
   typescript: {
-    ignoreBuildErrors: true,
+    // لا يتم تجاهل أخطاء TypeScript أثناء البناء
+    ignoreBuildErrors: false,
   },
   eslint: {
-    ignoreDuringBuilds: true,
+    // ESLint مُفعّل أثناء البناء لضمان جودة الكود
+    ignoreDuringBuilds: false,
   },
 };
 

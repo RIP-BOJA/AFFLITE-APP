@@ -2,8 +2,341 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer base {
+/* =========================================================
+   Dark High-Contrast Theme — System Affiliate Dashboard
+   =========================================================
+   طبقة الثيم هذه تحوّل ألوان Tailwind الفاتحة المستخدمة في
+   الصفحات إلى نظام داكن عالي التباين، مع الحفاظ على نفس
+   البنية والوظائف (بدون تغيير منطق الصفحات).
+*/
+
+:root {
+  color-scheme: dark;
+  --bg: #05070b;
+  --surface: #0b111b;
+  --surface-2: #111a26;
+  --surface-3: #172233;
+  --border: #1e2a3c;
+  --border-strong: #2b3b52;
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --primary: #818cf8;
+}
+
+html {
+  background-color: var(--bg);
+}
+
+body {
+  background-color: var(--bg) !important;
+  color: var(--text) !important;
+  background-image:
+    radial-gradient(900px 520px at 92% -10%, rgba(99, 102, 241, 0.16), transparent 60%),
+    radial-gradient(760px 440px at 4% 0%, rgba(16, 185, 129, 0.08), transparent 55%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: rgba(129, 140, 248, 0.35);
+  color: #fff;
+}
+
+/* ---------- Surfaces ---------- */
+.bg-white {
+  background-color: var(--surface) !important;
+}
+.bg-white\/95 {
+  background-color: rgba(11, 17, 27, 0.96) !important;
+}
+.bg-slate-50,
+.bg-slate-50\/60,
+.bg-slate-50\/70 {
+  background-color: rgba(5, 7, 11, 0.92) !important;
+}
+.bg-slate-100 {
+  background-color: var(--surface-2) !important;
+}
+.bg-slate-200 {
+  background-color: var(--surface-3) !important;
+}
+.hover\:bg-slate-100:hover,
+.hover\:bg-slate-200:hover {
+  background-color: #1b2a3e !important;
+}
+.hover\:bg-white:hover {
+  background-color: #16202f !important;
+}
+.bg-indigo-50,
+.bg-indigo-50\/40,
+.bg-indigo-50\/50,
+.bg-indigo-50\/80 {
+  background-color: rgba(99, 102, 241, 0.12) !important;
+}
+.bg-indigo-100 {
+  background-color: rgba(99, 102, 241, 0.2) !important;
+}
+.bg-emerald-50,
+.bg-emerald-50\/70 {
+  background-color: rgba(16, 185, 129, 0.12) !important;
+}
+.bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.2) !important;
+}
+.bg-amber-50,
+.bg-amber-50\/70 {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+}
+.bg-amber-100,
+.bg-amber-100\/70 {
+  background-color: rgba(245, 158, 11, 0.2) !important;
+}
+.bg-rose-50,
+.bg-rose-50\/70 {
+  background-color: rgba(244, 63, 94, 0.12) !important;
+}
+.bg-rose-100 {
+  background-color: rgba(244, 63, 94, 0.2) !important;
+}
+.bg-sky-50 {
+  background-color: rgba(14, 165, 233, 0.12) !important;
+}
+.bg-sky-100 {
+  background-color: rgba(14, 165, 233, 0.2) !important;
+}
+.bg-violet-50,
+.bg-purple-50,
+.bg-purple-50\/50,
+.bg-purple-50\/60 {
+  background-color: rgba(139, 92, 246, 0.12) !important;
+}
+.bg-pink-50,
+.bg-pink-50\/40,
+.bg-pink-50\/60,
+.bg-pink-100,
+.bg-purple-100 {
+  background-color: rgba(236, 72, 153, 0.12) !important;
+}
+
+/* ---------- Borders ---------- */
+.border-slate-100 {
+  border-color: #16202e !important;
+}
+.border-slate-200 {
+  border-color: var(--border) !important;
+}
+.border-slate-300 {
+  border-color: var(--border-strong) !important;
+}
+.divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #16202e !important;
+}
+.border-indigo-200,
+.border-indigo-300 {
+  border-color: rgba(129, 140, 248, 0.38) !important;
+}
+.border-emerald-200 {
+  border-color: rgba(52, 211, 153, 0.32) !important;
+}
+.border-amber-200,
+.border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.36) !important;
+}
+.border-rose-200 {
+  border-color: rgba(251, 113, 133, 0.32) !important;
+}
+.border-sky-200 {
+  border-color: rgba(56, 189, 248, 0.32) !important;
+}
+.border-violet-200 {
+  border-color: rgba(167, 139, 250, 0.34) !important;
+}
+.border-pink-200,
+.border-pink-100,
+.border-purple-100,
+.border-purple-200 {
+  border-color: rgba(244, 114, 182, 0.3) !important;
+}
+
+/* ---------- Typography ---------- */
+.text-slate-900 {
+  color: var(--text) !important;
+}
+.text-slate-800 {
+  color: #e8eef7 !important;
+}
+.text-slate-700 {
+  color: #cbd5e1 !important;
+}
+.text-slate-600 {
+  color: #a9b8cc !important;
+}
+.text-slate-500 {
+  color: var(--muted) !important;
+}
+.text-slate-400 {
+  color: #74849c !important;
+}
+.text-indigo-900,
+.text-indigo-800 {
+  color: #c7d2fe !important;
+}
+.text-indigo-700,
+.text-indigo-600 {
+  color: var(--primary) !important;
+}
+.text-emerald-800,
+.text-emerald-700,
+.text-emerald-600 {
+  color: #34d399 !important;
+}
+.text-amber-950,
+.text-amber-900,
+.text-amber-800,
+.text-amber-700,
+.text-amber-600,
+.text-amber-500 {
+  color: #fbbf24 !important;
+}
+.text-rose-800,
+.text-rose-700,
+.text-rose-600,
+.text-rose-500 {
+  color: #fb7185 !important;
+}
+.text-sky-700,
+.text-sky-600 {
+  color: #38bdf8 !important;
+}
+.text-violet-900,
+.text-violet-700,
+.text-violet-600,
+.text-purple-900,
+.text-purple-700,
+.text-purple-600 {
+  color: #c4b5fd !important;
+}
+.text-pink-900,
+.text-pink-800,
+.text-pink-700,
+.text-pink-600 {
+  color: #f9a8d4 !important;
+}
+.text-violet-600\/80 {
+  color: rgba(196, 181, 253, 0.8) !important;
+}
+.placeholder-slate-400::placeholder {
+  color: #64748b !important;
+}
+
+/* ---------- Forms ---------- */
+input,
+select,
+textarea {
+  background-color: #0d1521;
+  border-color: #243247;
+  color: #f1f5f9;
+  color-scheme: dark;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #64748b;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: #6366f1;
+}
+input.bg-transparent,
+input[type="date"],
+input[type="checkbox"],
+input[type="radio"] {
+  background-color: transparent;
+}
+.bg-slate-50 input,
+.bg-slate-100 input {
+  background-color: transparent;
+}
+button {
+  touch-action: manipulation;
+}
+
+/* ---------- Cards & elevation ---------- */
+.shadow-sm {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 18px 48px -32px rgba(0, 0, 0, 0.9) !important;
+}
+.shadow-md,
+.shadow-lg,
+.shadow-xl,
+.shadow-2xl {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 30px 70px -36px rgba(0, 0, 0, 0.95) !important;
+}
+.rounded-2xl.border,
+.rounded-3xl.border {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.025),
+    rgba(255, 255, 255, 0)
+  );
+}
+
+/* ---------- Tables ---------- */
+table {
+  border-color: var(--border) !important;
+}
+thead.bg-slate-50,
+thead tr.bg-slate-50,
+tr.bg-slate-50 {
+  background-color: #0e1724 !important;
+}
+tbody tr:hover {
+  background-color: rgba(99, 102, 241, 0.06);
+}
+
+/* ---------- Modal overlays ---------- */
+.fixed.inset-0.bg-black\/50,
+.fixed.inset-0.bg-black\/60 {
+  backdrop-filter: blur(6px);
+}
+
+/* ---------- Scrollbar ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #273449;
+  border-radius: 999px;
+  border: 2px solid var(--bg);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #3b4d68;
+}
+
+/* ---------- Status pills: keep readable high contrast ---------- */
+.bg-emerald-100.text-emerald-700,
+.bg-amber-100.text-amber-700,
+.bg-sky-100.text-sky-700,
+.bg-rose-100.text-rose-700,
+.bg-slate-100.text-slate-600,
+.bg-indigo-100.text-indigo-700,
+.bg-violet-100.text-violet-700,
+.bg-pink-100.text-pink-700 {
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ---------- Print preview windows keep light colors ---------- */
+@media print {
   body {
-    @apply bg-slate-50 text-slate-900 antialiased;
+    background: #fff !important;
+    color: #0f172a !important;
+    background-image: none !important;
   }
 }

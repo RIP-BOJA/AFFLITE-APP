@@ -1,28 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient as createAdminClient } from "@supabase/supabase-js";
-import { createClient } from "@/lib/supabase/server";
-
-async function verifyAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
-
-  const { data: profile } = await supabase
-    .from("affiliates")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  return profile?.role === "admin" ? user : null;
-}
+import {
+  getAdminSupabase,
+  getAuthenticatedAdminShop,
+} from "@/lib/adminShop";
 
 function getAdminClient() {
-  return createAdminClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
+  return getAdminSupabase();
+}
+
+async function verifyAdminAndShop() {
+  const ctx = await getAuthenticatedAdminShop();
+  if (!ctx) return null;
+  return { user: ctx.user, shopId: ctx.shopId };
 }
 
 function generatePassword(length = 10) {
@@ -44,8 +33,15 @@ function parseCommissionRate(val: unknown, fallback = 10): number {
 
 // 1. إضافة مسوّق جديد
 export async function POST(req: NextRequest) {
-  if (!(await verifyAdmin())) {
+  const adminContext = await verifyAdminAndShop();
+  if (!adminContext) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
+  }
+  if (!adminContext.shopId) {
+    return NextResponse.json(
+      { error: "يجب إعداد المتجر أولاً قبل إضافة مسوّقين" },
+      { status: 400 }
+    );
   }
 
   const {
@@ -58,6 +54,7 @@ export async function POST(req: NextRequest) {
     shipping_info,
     payment_info,
   } = await req.json();
+
   const cleanEmail = String(email || "").trim().toLowerCase();
   const cleanCode = String(discount_code || "").trim().toUpperCase();
   const finalPassword = String(password || "").trim() || generatePassword();
@@ -88,6 +85,7 @@ export async function POST(req: NextRequest) {
 
   const { error: dbErr } = await supabaseAdmin.from("affiliates").insert({
     id: authData.user.id,
+    shop_id: adminContext.shopId,
     name: name.trim(),
     email: cleanEmail,
     role: "affiliate",
@@ -116,7 +114,8 @@ export async function POST(req: NextRequest) {
 
 // 2. تعديل بيانات المسوّق
 export async function PATCH(req: NextRequest) {
-  if (!(await verifyAdmin())) {
+  const adminContext = await verifyAdminAndShop();
+  if (!adminContext || !adminContext.shopId) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
@@ -137,6 +136,22 @@ export async function PATCH(req: NextRequest) {
   }
 
   const supabaseAdmin = getAdminClient();
+
+  // التأكد أن المسوّق يتبع متجر الأدمن الحالي
+  const { data: targetAff } = await supabaseAdmin
+    .from("affiliates")
+    .select("id")
+    .eq("id", id)
+    .eq("shop_id", adminContext.shopId)
+    .maybeSingle();
+
+  if (!targetAff) {
+    return NextResponse.json(
+      { error: "المسوّق غير موجود في متجرك" },
+      { status: 404 }
+    );
+  }
+
   const cleanEmail = email ? String(email).trim().toLowerCase() : undefined;
   const cleanPassword = password ? String(password).trim() : undefined;
 
@@ -185,7 +200,8 @@ export async function PATCH(req: NextRequest) {
   const { error } = await supabaseAdmin
     .from("affiliates")
     .update(dbUpdates)
-    .eq("id", id);
+    .eq("id", id)
+    .eq("shop_id", adminContext.shopId);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 400 });
@@ -195,7 +211,8 @@ export async function PATCH(req: NextRequest) {
 
 // 3. حذف مسوّق نهائياً
 export async function DELETE(req: NextRequest) {
-  if (!(await verifyAdmin())) {
+  const adminContext = await verifyAdminAndShop();
+  if (!adminContext || !adminContext.shopId) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
@@ -205,6 +222,21 @@ export async function DELETE(req: NextRequest) {
   }
 
   const supabaseAdmin = getAdminClient();
+
+  const { data: targetAff } = await supabaseAdmin
+    .from("affiliates")
+    .select("id")
+    .eq("id", id)
+    .eq("shop_id", adminContext.shopId)
+    .maybeSingle();
+
+  if (!targetAff) {
+    return NextResponse.json(
+      { error: "المسوّق غير موجود في متجرك" },
+      { status: 404 }
+    );
+  }
+
   const { error } = await supabaseAdmin.auth.admin.deleteUser(id);
 
   if (error) {

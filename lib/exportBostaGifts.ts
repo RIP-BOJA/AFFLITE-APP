@@ -167,7 +167,7 @@ function buildBostaDataRowXml(rowNum: number, r: BostaGiftRow): string {
     `<c r="R${rowNum}" s="63"/>` +
     `<c r="S${rowNum}" s="63"/>` +
     inlineStrCell(`T${rowNum}`, "63", r.allowOpening) +
-    inlineStrCell(`U${rowNum}`, "172", r.brand || "EZE-HEALTH") +
+    inlineStrCell(`U${rowNum}`, "172", r.brand || "System Affiliate Dashboard") +
     `<c r="V${rowNum}" s="62"/>` +
     `<c r="W${rowNum}" s="64"/>` +
     `<c r="X${rowNum}" s="65"/>` +

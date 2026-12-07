@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo, useCallback } from "react";
+import ShopIntegrationsCard from "@/components/ShopIntegrationsCard";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import ExcelJS from "exceljs";
@@ -38,9 +39,11 @@ import {
   Mail,
   ShieldCheck,
   AlertCircle,
+  Settings,
 } from "lucide-react";
 import { exportToCsv } from "@/lib/exportCsv";
 import { exportBostaGiftsXlsx, type BostaGiftRow } from "@/lib/exportBostaGifts";
+import { computeUsageReward, type UsagePayoutLike } from "@/lib/usageRewards";
 
 type PaymentMethodItem = {
   method: "instapay" | "wallet" | "bank";
@@ -111,7 +114,20 @@ type AffiliateGift = {
   description: string;
   quantity?: number;
   cost: number;
+  status?: "pending" | "exported" | "shipped" | "cancelled";
+  bosta_account?: "legacy" | "current" | string | null;
   created_at: string;
+};
+
+type ShopConfig = {
+  id?: string;
+  shop_domain?: string;
+  shop_name?: string;
+  store_url?: string;
+  bosta_api_key?: string;
+  bosta_api_key_legacy?: string;
+  bosta_api_key_current?: string;
+  legacy_product_keywords?: string[] | string;
 };
 
 type Announcement = {
@@ -156,10 +172,28 @@ function calcUsageTierReward(usageCount: number): number {
   );
 }
 
-function buildDefaultAffiliateLink(code: string): string {
+function normalizeStoreBase(raw?: string | null): string {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  const withProtocol = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  try {
+    return new URL(withProtocol).origin;
+  } catch {
+    return "";
+  }
+}
+
+function buildDefaultAffiliateLink(
+  code: string,
+  storeBase?: string | null
+): string {
   const cleanCode = code.trim().toLowerCase();
   if (!cleanCode) return "";
-  return `https://eze-health.com/discount/${cleanCode}`;
+  const base =
+    normalizeStoreBase(storeBase) ||
+    normalizeStoreBase(process.env.NEXT_PUBLIC_DEFAULT_STORE_URL);
+  if (!base) return "";
+  return `${base}/discount/${cleanCode}`;
 }
 
 function toCairoDateStr(dateInput: string | Date): string {
@@ -216,6 +250,12 @@ export default function AdminDashboard() {
   const [bonuses, setBonuses] = useState<Bonus[]>([]);
   const [gifts, setGifts] = useState<AffiliateGift[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [usagePayouts, setUsagePayouts] = useState<UsagePayoutLike[]>([]);
+  const [shopConfig, setShopConfig] = useState<ShopConfig | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const storeBase = shopConfig?.store_url || shopConfig?.shop_domain || "";
+  const brandName = shopConfig?.shop_name || "System Affiliate Dashboard";
 
   const [fromDate, setFromDate] = useState(() => getCairoMonthStartString());
   const [toDate, setToDate] = useState(() => getCairoTodayString());
@@ -322,6 +362,8 @@ export default function AdminDashboard() {
       bonusRes,
       giftRes,
       annRes,
+      usageRes,
+      configRes,
     ] = await Promise.all([
       supabase
         .from("affiliates")
@@ -342,6 +384,12 @@ export default function AdminDashboard() {
       fetch("/api/admin/announcements")
         .then((r) => (r.ok ? r.json() : { announcements: [] }))
         .catch(() => ({ announcements: [] })),
+      fetch("/api/admin/usage-payouts")
+        .then((r) => (r.ok ? r.json() : { payouts: [] }))
+        .catch(() => ({ payouts: [] })),
+      fetch("/api/admin/integrations")
+        .then((r) => (r.ok ? r.json() : { shop: null }))
+        .catch(() => ({ shop: null })),
     ]);
 
     setAdminAccount({
@@ -355,12 +403,22 @@ export default function AdminDashboard() {
     setBonuses((bonusRes.bonuses as Bonus[]) || []);
     setGifts((giftRes.gifts as AffiliateGift[]) || []);
     setAnnouncements((annRes.announcements as Announcement[]) || []);
+    setUsagePayouts((usageRes.payouts as UsagePayoutLike[]) || []);
+    setShopConfig((configRes.shop as ShopConfig) || null);
     setLoading(false);
   }, [router, supabase]);
 
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("shopify_connected") === "1") {
+      setSettingsOpen(true);
+    }
+  }, []);
 
   function openAffiliateReport(aff: Affiliate) {
     setReportOrderFilter("all");
@@ -544,9 +602,22 @@ export default function AdminDashboard() {
       );
       const giftsCost = affGifts.reduce((s, g) => s + Number(g.cost), 0);
 
-      const usageCount = affOrders.length;
-      const usageReward = calcUsageTierReward(usageCount);
+      const usage = computeUsageReward(
+        affOrders,
+        usagePayouts,
+        fromDate,
+        toDate
+      );
+      const usageCount = usage.usageCount;
+      const usageReward = usage.remaining;
       const grandTotal = totalCommission + totalBonuses + usageReward;
+
+      const payableOrderIds = [
+        ...deliveredOrders
+          .filter((o) => o.payout_status === "unpaid")
+          .map((o) => o.id),
+        ...priorUnpaidOrders.map((o) => o.id),
+      ];
 
       const hasCommission =
         Number(aff.commission_rate ?? 0) > 0 && totalCommission > 0;
@@ -556,13 +627,19 @@ export default function AdminDashboard() {
       return {
         ...aff,
         paymentMethods: normalizePaymentMethods(aff.payment_info ?? null),
+        affOrdersList: affOrders,
         affGiftsList: affGifts,
         unpaidBonusIds: unpaidBonusItems.map((b) => b.id),
         priorUnpaidOrders,
         priorUnpaidCount: priorUnpaidOrders.length,
         priorUnpaidCommission,
+        payableOrderIds,
         usageCount,
         usageReward,
+        usageEarned: usage.earned,
+        usagePaid: usage.paid,
+        usageCompletedTiers: usage.completedTiers,
+        usageRemainingToNextTier: usage.remainingToNextTier,
         grandTotal,
         ordersCount: deliveredOrders.length,
         pendingOrdersCount: pendingDeliveryOrders.length,
@@ -588,6 +665,9 @@ export default function AdminDashboard() {
     priorUnpaidDeliveredOrders,
     monthBonuses,
     monthGifts,
+    usagePayouts,
+    fromDate,
+    toDate,
   ]);
 
   const overdueSummary = useMemo(
@@ -688,7 +768,7 @@ export default function AdminDashboard() {
       <html lang="ar" dir="rtl">
       <head>
         <meta charset="UTF-8" />
-        <title>تقرير ${escapeHtml(row.name)} - EZE-HEALTH</title>
+        <title>تقرير ${escapeHtml(row.name)} - ${escapeHtml(brandName)}</title>
         <style>
           * { box-sizing: border-box; font-family: Tahoma, Arial, sans-serif; }
           body { margin: 28px; color: #0f172a; background: #ffffff; }
@@ -708,7 +788,7 @@ export default function AdminDashboard() {
       <body>
         <div class="header">
           <div>
-            <h1 class="title">كشف حساب المسوّق — EZE-HEALTH</h1>
+            <h1 class="title">كشف حساب المسوّق — ${escapeHtml(brandName)}</h1>
             <div class="sub">
               الاسم: <strong>${escapeHtml(row.name)}</strong> • كود الخصم: <span class="code">${escapeHtml(row.discount_code)}</span><br>
               الفترة: <strong>من ${escapeHtml(fromDate)}</strong> <strong>إلى ${escapeHtml(toDate)}</strong>
@@ -744,7 +824,7 @@ export default function AdminDashboard() {
           </tbody>
         </table>
 
-        <div class="footer">EZE-HEALTH Affiliate Statement</div>
+        <div class="footer">${escapeHtml(brandName)} Affiliate Statement</div>
         <script>
           window.onload = function () {
             setTimeout(function () {
@@ -816,7 +896,7 @@ export default function AdminDashboard() {
       <html lang="ar" dir="rtl">
       <head>
         <meta charset="UTF-8" />
-        <title>تقرير المسوّقين - EZE-HEALTH</title>
+        <title>تقرير المسوّقين - ${escapeHtml(brandName)}</title>
         <style>
           * { box-sizing: border-box; font-family: Tahoma, Arial, sans-serif; }
           body { margin: 24px; color: #0f172a; background: #ffffff; }
@@ -844,7 +924,7 @@ export default function AdminDashboard() {
       <body>
         <div class="header">
           <div>
-            <h1 class="title">تقرير المسوّقين — EZE-HEALTH</h1>
+            <h1 class="title">تقرير المسوّقين — ${escapeHtml(brandName)}</h1>
             <div class="meta">
               الفترة: <strong>${escapeHtml(fromDate)}</strong> إلى <strong>${escapeHtml(toDate)}</strong><br>
               الترتيب: <strong>${escapeHtml(sortLabelMap[sortBy])}</strong> • عدد المحددين: <strong>${chosen.length}</strong>
@@ -898,7 +978,7 @@ export default function AdminDashboard() {
           </tbody>
         </table>
 
-        <div class="footer">تم إنشاء التقرير من لوحة إدارة EZE-HEALTH</div>
+        <div class="footer">تم إنشاء التقرير من لوحة إدارة ${escapeHtml(brandName)}</div>
         <script>
           window.onload = function () {
             setTimeout(function () {
@@ -921,6 +1001,11 @@ export default function AdminDashboard() {
     );
     const paidBonus = summary.reduce((s, r) => s + r.paidBonuses, 0);
     const usageRewardTotal = summary.reduce((s, r) => s + r.usageReward, 0);
+    const usageEarnedTotal = summary.reduce(
+      (s, r) => s + (r.usageEarned || 0),
+      0
+    );
+    const usagePaidTotal = summary.reduce((s, r) => s + (r.usagePaid || 0), 0);
 
     return {
       sales: summary.reduce((s, r) => s + r.totalSales, 0),
@@ -929,6 +1014,8 @@ export default function AdminDashboard() {
       paidComm,
       paidBonus,
       usageRewardTotal,
+      usageEarnedTotal,
+      usagePaidTotal,
       giftsCount: summary.reduce((s, r) => s + r.giftsCount, 0),
       giftsCost: summary.reduce((s, r) => s + r.giftsCost, 0),
     };
@@ -981,7 +1068,13 @@ export default function AdminDashboard() {
       .filter((b) => b.status === "unpaid")
       .reduce((s, b) => s + Number(b.amount), 0);
 
-    const usageReward = calcUsageTierReward(affOrders.length);
+    const usage = computeUsageReward(
+      affOrders,
+      usagePayouts,
+      fromDate,
+      toDate
+    );
+    const usageReward = usage.remaining;
 
     let visibleOrders = affOrders;
     if (reportOrderFilter === "paid") {
@@ -1051,6 +1144,11 @@ export default function AdminDashboard() {
       giftsCost: affGifts.reduce((s, g) => s + Number(g.cost), 0),
       totalCount: affOrders.length,
       usageReward,
+      usageEarned: usage.earned,
+      usagePaid: usage.paid,
+      usageCount: usage.usageCount,
+      usageCompletedTiers: usage.completedTiers,
+      usageRemainingToNextTier: usage.remainingToNextTier,
       deliveredCount: delivered.length,
       shippingCount: shipping.length,
       unfulfilledCount: unfulfilled.length,
@@ -1069,6 +1167,9 @@ export default function AdminDashboard() {
     priorUnpaidDeliveredOrders,
     monthBonuses,
     monthGifts,
+    usagePayouts,
+    fromDate,
+    toDate,
     isInDateRange,
     reportOrderFilter,
     reportOrderSort,
@@ -1093,13 +1194,64 @@ export default function AdminDashboard() {
   }
 
   async function handleExportBostaGifts() {
-    const giftedAffiliates = summary.filter((s) => s.giftsCount > 0);
-    if (giftedAffiliates.length === 0) {
-      alert("لا يوجد مسوّقين لديهم هدايا في الفترة المحددة.");
+    // نصدّر كل الهدايا المعلّقة (حتى اللي اتعملت في شهور سابقة) لضمان
+    // عدم ضياع أي هدية، مع استثناء ما تم تصديره/شحنه بالفعل.
+    const pendingGiftAffiliates = affiliates
+      .map((aff) => ({
+        ...aff,
+        pendingGifts: gifts.filter(
+          (g) =>
+            g.affiliate_id === aff.id &&
+            (g.status || "pending") === "pending"
+        ),
+      }))
+      .filter((aff) => aff.pendingGifts.length > 0);
+
+    const totalPendingGifts = pendingGiftAffiliates.reduce(
+      (sum, s) => sum + s.pendingGifts.length,
+      0
+    );
+
+    if (totalPendingGifts === 0) {
+      alert(
+        "لا توجد هدايا معلّقة للتصدير. كل الهدايا تم تصديرها أو شحنها بالفعل."
+      );
       return;
     }
 
-    const missingInfo = giftedAffiliates.filter(
+    const keywords = (() => {
+      const raw = shopConfig?.legacy_product_keywords;
+      if (Array.isArray(raw)) {
+        return raw.map((k) => String(k).trim().toLowerCase()).filter(Boolean);
+      }
+      return String(raw || "")
+        .split(",")
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+    })();
+
+    const groups: Record<"legacy" | "current", typeof pendingGiftAffiliates> =
+      {
+        legacy: [],
+        current: [],
+      };
+
+    for (const s of pendingGiftAffiliates) {
+      const titles = orders
+        .filter((o) => o.affiliate_id === s.id)
+        .flatMap((o) => (o.items || []).map((i) => i.title))
+        .filter(Boolean)
+        .map((t) => String(t).toLowerCase());
+
+      const hasLegacyOnly =
+        keywords.length > 0 &&
+        titles.length > 0 &&
+        titles.every((t) => keywords.some((k) => t.includes(k)));
+
+      groups[hasLegacyOnly ? "legacy" : "current"].push(s);
+    }
+
+    const missingInfo = pendingGiftAffiliates.filter(
       (s) =>
         !s.shipping_info?.phone1 ||
         !s.shipping_info?.phone2 ||
@@ -1107,35 +1259,82 @@ export default function AdminDashboard() {
         !s.shipping_info?.address
     );
 
-    const rows: BostaGiftRow[] = giftedAffiliates.map((s) => {
-      const sh = s.shipping_info;
-      const desc =
-        s.affGiftsList
-          .map((g) => `${g.description} (x${g.quantity || 1})`)
-          .join(" + ") || "هدية مسوّق";
-
-      return {
-        fullName: sh?.full_name || s.name,
-        phone1: sh?.phone1 || "",
-        phone2: sh?.phone2 || "",
-        city: sh?.city || "",
-        area: sh?.area || "",
-        address: sh?.address || "",
-        landmark: sh?.landmark || "",
-        notes: `كود: ${s.discount_code} — هدية مسوّق EZE-HEALTH`,
-        itemsCount: s.giftsCount,
-        packageDescription: desc,
-        orderReference: `GIFT-${s.discount_code}`,
-      };
-    });
-
     setExportingBosta(true);
     try {
-      await exportBostaGiftsXlsx(`bosta-gifts-${fromDate}_to_${toDate}`, rows);
+      let exportedFiles = 0;
+
+      for (const account of ["legacy", "current"] as const) {
+        const group = groups[account];
+        if (group.length === 0) continue;
+
+        const rows: BostaGiftRow[] = group.map((s) => {
+          const sh = s.shipping_info;
+          const desc =
+            s.pendingGifts
+              .map((g) => `${g.description} (x${g.quantity || 1})`)
+              .join(" + ") || "هدية مسوّق";
+
+          return {
+            fullName: sh?.full_name || s.name,
+            phone1: sh?.phone1 || "",
+            phone2: sh?.phone2 || "",
+            city: sh?.city || "",
+            area: sh?.area || "",
+            address: sh?.address || "",
+            landmark: sh?.landmark || "",
+            notes: `كود: ${s.discount_code} — هدية مسوّق ${brandName}`,
+            itemsCount: s.pendingGifts.reduce(
+              (sum, g) => sum + Number(g.quantity || 1),
+              0
+            ),
+            packageDescription: desc,
+            orderReference: `GIFT-${s.discount_code}`,
+            brand: brandName,
+          };
+        });
+
+        await exportBostaGiftsXlsx(
+          `bosta-gifts-${account}-${fromDate}_to_${toDate}`,
+          rows
+        );
+        exportedFiles += 1;
+
+        const giftIds = group.flatMap((s) => s.pendingGifts.map((g) => g.id));
+        const patchRes = await fetch("/api/admin/gifts", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ids: giftIds,
+            status: "exported",
+            bosta_account: account,
+          }),
+        });
+
+        if (!patchRes.ok) {
+          const errData = await patchRes.json().catch(() => null);
+          alert(
+            errData?.error ||
+              "تم تحميل الشيت لكن تعذر تحديث حالة الهدايا إلى (تم التصدير)."
+          );
+        }
+      }
+
+      await fetchAll();
+
+      if (!shopConfig?.bosta_api_key_legacy && groups.legacy.length > 0) {
+        alert(
+          "تنبيه: طلبات المنتجات القديمة ليس لها مفتاح بوسطة مخصص. أضف Bosta API Key للمنتجات القديمة من إعدادات الربط."
+        );
+      }
+      if (!shopConfig?.bosta_api_key_current && groups.current.length > 0) {
+        alert(
+          "تنبيه: طلبات المنتجات الجديدة/المختلطة ليس لها مفتاح بوسطة مخصص. أضف Bosta API Key للمنتجات الحالية من إعدادات الربط."
+        );
+      }
 
       if (missingInfo.length > 0) {
         alert(
-          `تم تحميل الشيت، لكن لاحظ أن هناك (${missingInfo.length}) مسوّق لم يكتمل لديه رقم الهاتف الثاني أو العنوان:\n` +
+          `تم تحميل ${exportedFiles} شيت (${totalPendingGifts} هدية)، لكن هناك (${missingInfo.length}) مسوّق لم يكتمل لديه رقم الهاتف الثاني أو العنوان:\n` +
             missingInfo.map((m) => `- ${m.name} (${m.discount_code})`).join("\n")
         );
       }
@@ -1373,7 +1572,7 @@ export default function AdminDashboard() {
           ? aff.commission_rate
           : 10
       ),
-      affiliate_link: aff.affiliate_link || buildDefaultAffiliateLink(code),
+      affiliate_link: aff.affiliate_link || buildDefaultAffiliateLink(code, storeBase),
       password: aff.plain_password || "",
     });
     setModalOpen(true);
@@ -1391,7 +1590,7 @@ export default function AdminDashboard() {
 
       const finalAffiliateLink =
         form.affiliate_link.trim() ||
-        buildDefaultAffiliateLink(form.discount_code);
+        buildDefaultAffiliateLink(form.discount_code, storeBase);
 
       const res = await fetch("/api/admin/affiliates", {
         method: editing ? "PATCH" : "POST",
@@ -1465,8 +1664,10 @@ export default function AdminDashboard() {
     affiliateId: string,
     name: string,
     amount: number,
+    orderIds: string[],
     skipConfirm = false
   ): Promise<boolean> {
+    if (orderIds.length === 0) return true;
     if (
       !skipConfirm &&
       !confirm(
@@ -1476,11 +1677,10 @@ export default function AdminDashboard() {
       return false;
     }
 
-    const [year, month] = fromDate.split("-").map(Number);
     const res = await fetch("/api/admin/payout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ affiliateId, year, month }),
+      body: JSON.stringify({ affiliateId, orderIds, fromDate, toDate }),
     });
 
     if (!res.ok) {
@@ -1547,14 +1747,26 @@ export default function AdminDashboard() {
         affiliateId,
         year,
         month,
+        fromDate,
+        toDate,
         type: "usage_reward",
-        amount,
       }),
     });
 
     if (!res.ok) {
       alert("حدث خطأ أثناء صرف مكافأة كل 10 استخدامات");
       return false;
+    }
+    const data = await res.json().catch(() => null);
+    if (data && data.paid === false && Number(data.amountPaid || 0) === 0) {
+      alert(
+        data.reason ||
+          `لا توجد مكافأة متبقية لهذه الفترة (المستحق ${Number(
+            data.earnedAmount || 0
+          ).toLocaleString()} ج.م — المصروف ${Number(
+            data.alreadyPaidAmount || 0
+          ).toLocaleString()} ج.م)`
+      );
     }
     return true;
   }
@@ -1568,6 +1780,7 @@ export default function AdminDashboard() {
       unpaidBonuses: number;
       unpaidBonusIds: string[];
       usageReward: number;
+      payableOrderIds: string[];
     }
   ) {
     if (mode === "all") {
@@ -1597,6 +1810,7 @@ export default function AdminDashboard() {
             row.id,
             row.name,
             row.unpaidCommission,
+            row.payableOrderIds,
             true
           );
           if (!commOk) return;
@@ -1632,7 +1846,8 @@ export default function AdminDashboard() {
         const ok = await payCommissionOnly(
           row.id,
           row.name,
-          row.unpaidCommission
+          row.unpaidCommission,
+          row.payableOrderIds
         );
         if (ok) await fetchAll();
       } finally {
@@ -1739,7 +1954,7 @@ export default function AdminDashboard() {
           email: s.email,
           password: resolvedPass,
           affiliate_link:
-            s.affiliate_link || buildDefaultAffiliateLink(s.discount_code),
+            s.affiliate_link || buildDefaultAffiliateLink(s.discount_code, storeBase),
           commission_rate: `${s.commission_rate}%`,
           usage_reward: `${s.usageReward.toLocaleString()} ج.م`,
         });
@@ -1820,12 +2035,12 @@ export default function AdminDashboard() {
         <div className="w-full max-w-full mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/logo.png"
-              alt="EZE-HEALTH"
+              src="/logo.svg"
+              alt={brandName}
               className="h-8 sm:h-9 w-auto object-contain shrink-0"
             />
             <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
-              لوحة إدارة EZE-HEALTH
+              لوحة إدارة {brandName}
             </h1>
           </div>
 
@@ -1854,6 +2069,14 @@ export default function AdminDashboard() {
             >
               <Megaphone className="w-4 h-4 shrink-0" />
               <span>الإعلانات ({announcements.length}/5)</span>
+            </button>
+
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 px-3 py-1.5 rounded-xl text-xs font-bold transition"
+            >
+              <Settings className="w-4 h-4 shrink-0" />
+              <span>إعدادات الربط</span>
             </button>
 
             <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs">
@@ -2022,6 +2245,10 @@ export default function AdminDashboard() {
             <p className="text-xl sm:text-2xl font-extrabold text-violet-700">
               {totals.usageRewardTotal.toLocaleString()}{" "}
               <span className="text-xs font-medium text-violet-400">ج.م</span>
+            </p>
+            <p className="text-[10px] sm:text-[11px] font-bold text-slate-500 mt-1">
+              مستحق {totals.usageEarnedTotal.toLocaleString()} • مصروف{" "}
+              {totals.usagePaidTotal.toLocaleString()} ج.م
             </p>
           </div>
 
@@ -2425,7 +2652,7 @@ export default function AdminDashboard() {
                                 type="button"
                                 onClick={() => {
                                   navigator.clipboard.writeText(
-                                    `بيانات الدخول لـ EZE-HEALTH:\nالإيميل: ${row.email}\nكلمة المرور: ${row.plain_password || "—"}\nكود الخصم: ${row.discount_code}`
+                                    `بيانات الدخول لـ ${brandName}:\nالإيميل: ${row.email}\nكلمة المرور: ${row.plain_password || "—"}\nكود الخصم: ${row.discount_code}`
                                   );
                                   setCopiedRowId(row.id);
                                   setTimeout(() => setCopiedRowId(null), 1800);
@@ -3433,7 +3660,7 @@ export default function AdminDashboard() {
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 focus:outline-none focus:border-indigo-500"
-                  placeholder="karim10@eze-health.com"
+                  placeholder="name@example.com"
                 />
               </div>
 
@@ -3465,7 +3692,8 @@ export default function AdminDashboard() {
                     onChange={(e) => {
                       const nextCode = e.target.value.toUpperCase();
                       const prevDefault = buildDefaultAffiliateLink(
-                        form.discount_code
+                        form.discount_code,
+                        storeBase
                       );
                       const shouldAutoFill =
                         !form.affiliate_link.trim() ||
@@ -3474,7 +3702,7 @@ export default function AdminDashboard() {
                         ...form,
                         discount_code: nextCode,
                         affiliate_link: shouldAutoFill
-                          ? buildDefaultAffiliateLink(nextCode)
+                          ? buildDefaultAffiliateLink(nextCode, storeBase)
                           : form.affiliate_link,
                       });
                     }}
@@ -3513,7 +3741,7 @@ export default function AdminDashboard() {
                     setForm({ ...form, affiliate_link: e.target.value })
                   }
                   className="w-full border border-slate-200 rounded-xl p-2.5 text-sm mt-1 focus:outline-none focus:border-indigo-500 text-left"
-                  placeholder="https://eze-health.com/discount/gemy10"
+                  placeholder="https://your-store.com/discount/gemy10"
                 />
               </div>
 
@@ -3563,7 +3791,7 @@ export default function AdminDashboard() {
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(
-                    `بيانات الدخول لـ EZE-HEALTH:\nالإيميل: ${newCreds.email}\nكلمة المرور: ${newCreds.password}\nكود الخصم: ${newCreds.discount_code}`
+                    `بيانات الدخول لـ ${brandName}:\nالإيميل: ${newCreds.email}\nكلمة المرور: ${newCreds.password}\nكود الخصم: ${newCreds.discount_code}`
                   );
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2000);
@@ -3584,6 +3812,27 @@ export default function AdminDashboard() {
                 إغلاق
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* نافذة إعدادات ربط المتجر وبوابة بوسطة */}
+      {settingsOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-6 z-50 overflow-y-auto">
+          <div className="w-full max-w-4xl my-4">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-lg font-extrabold text-white">
+                إعدادات ربط المتجر
+              </h3>
+              <button
+                onClick={() => setSettingsOpen(false)}
+                className="p-2 rounded-xl bg-white/10 text-white hover:bg-white/20 transition"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <ShopIntegrationsCard />
           </div>
         </div>
       )}

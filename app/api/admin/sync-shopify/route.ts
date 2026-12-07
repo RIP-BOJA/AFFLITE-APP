@@ -1,6 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
-import { createClient as createAdminClient } from "@supabase/supabase-js";
-import { createClient } from "@/lib/supabase/server";
+import { NextResponse } from "next/server";
+import { getAuthenticatedAdminShop } from "@/lib/adminShop";
+import {
+  computeOrderCommission,
+  extractOrderCodes,
+  mapShopifyOrderStatus,
+  type ShopifyOrderLike,
+} from "@/lib/shopifyOrders";
+
+const SHOPIFY_API_VERSION = "2024-10";
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -20,9 +27,7 @@ async function fetchShopifyWithRetry(
       cache: "no-store",
     });
 
-    if (res.status !== 429) {
-      return res;
-    }
+    if (res.status !== 429) return res;
 
     const retryAfterHeader = res.headers.get("retry-after");
     const waitMs = retryAfterHeader
@@ -40,124 +45,55 @@ async function fetchShopifyWithRetry(
   });
 }
 
-function mapOrderStatus(
-  order: any
-): "unfulfilled" | "pending" | "paid" | "cancelled" | "refunded" {
-  if (order?.cancelled_at || order?.financial_status === "voided") {
-    return "cancelled";
-  }
-  if (order?.financial_status === "refunded") {
-    return "refunded";
-  }
-
-  const fulfillments = Array.isArray(order?.fulfillments)
-    ? order.fulfillments
-    : [];
-  const isDelivered = fulfillments.some(
-    (f: any) =>
-      String(f?.shipment_status || "").toLowerCase() === "delivered" &&
-      f?.status !== "cancelled"
-  );
-  if (isDelivered) return "paid";
-
-  if (
-    order?.fulfillment_status === "fulfilled" ||
-    order?.fulfillment_status === "partial" ||
-    fulfillments.some((f: any) => f?.status !== "cancelled")
-  ) {
-    return "pending";
-  }
-
-  return "unfulfilled";
-}
-
-function extractOrderCodes(order: any): string[] {
-  const set = new Set<string>();
-
-  if (Array.isArray(order?.discount_codes)) {
-    for (const d of order.discount_codes) {
-      const code = String(d?.code || "").trim().toUpperCase();
-      if (code) set.add(code);
-    }
-  }
-
-  if (Array.isArray(order?.discount_applications)) {
-    for (const app of order.discount_applications) {
-      const code = String(app?.code || app?.title || "").trim().toUpperCase();
-      if (code) set.add(code);
-    }
-  }
-
-  return Array.from(set);
-}
-
-async function getShopifyAdminToken(domain: string): Promise<string> {
-  const clientId = (process.env.SHOPIFY_CLIENT_ID || "").trim();
-  const clientSecret = (process.env.SHOPIFY_CLIENT_SECRET || "").trim();
-
-  if (!clientId || !clientSecret) {
-    throw new Error(
-      "بيانات شوبيفاي (SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET) غير مضافة في ملف البيئة .env.local"
-    );
-  }
-
-  const tokenRes = await fetch(`https://${domain}/admin/oauth/access_token`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: clientId,
-      client_secret: clientSecret,
-    }),
-    cache: "no-store",
-  });
-
-  if (!tokenRes.ok) {
-    const errText = await tokenRes.text();
-    throw new Error(
-      `فشل استخراج Access Token من شوبيفاي (${tokenRes.status}): ${errText}`
-    );
-  }
-
-  const tokenData = await tokenRes.json();
-  if (!tokenData?.access_token) {
-    throw new Error("لم يتم استلام access_token من شوبيفاي");
-  }
-
-  return tokenData.access_token;
-}
-
-export async function POST(req: NextRequest) {
+export async function POST() {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "غير مصرح" }, { status: 401 });
-    }
-
-    const domain = (process.env.SHOPIFY_STORE_DOMAIN || "").trim();
-    if (!domain) {
+    const ctx = await getAuthenticatedAdminShop();
+    if (!ctx || !ctx.shopId) {
       return NextResponse.json(
-        { error: "SHOPIFY_STORE_DOMAIN غير مضاف في ملف البيئة" },
-        { status: 500 }
+        { error: "غير مصرح أو لم يتم إعداد المتجر" },
+        { status: 403 }
       );
     }
 
-    const token = await getShopifyAdminToken(domain);
+    const { data: shop, error: shopErr } = await ctx.supabaseAdmin
+      .from("shops")
+      .select(
+        "id, shop_domain, access_token, default_commission_rate, is_active"
+      )
+      .eq("id", ctx.shopId)
+      .maybeSingle();
 
-    const supabaseAdmin = createAdminClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    if (shopErr || !shop) {
+      return NextResponse.json(
+        { error: "لم يتم العثور على متجر مرتبط بحسابك." },
+        { status: 404 }
+      );
+    }
 
-    const { data: affiliates, error: affErr } = await supabaseAdmin
+    const domain = String(shop.shop_domain || "")
+      .trim()
+      .toLowerCase();
+    const token = String(shop.access_token || "").trim();
+    const defaultRate =
+      shop.default_commission_rate !== null &&
+      shop.default_commission_rate !== undefined
+        ? Number(shop.default_commission_rate)
+        : 10;
+
+    if (!domain || !token) {
+      return NextResponse.json(
+        {
+          error:
+            "بيانات الربط غير مكتملة. أدخل Shop Domain و Shopify Access Token في إعدادات الربط.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const { data: affiliates, error: affErr } = await ctx.supabaseAdmin
       .from("affiliates")
       .select("id, discount_code, commission_rate")
+      .eq("shop_id", shop.id)
       .eq("role", "affiliate");
 
     if (affErr) {
@@ -168,63 +104,73 @@ export async function POST(req: NextRequest) {
       string,
       { id: string; commission_rate: number }
     >();
+
+    // الطلبات التي تم صرف عمولتها لا يُعاد كتابة حالتها من Shopify.
+    const { data: paidOrders } = await ctx.supabaseAdmin
+      .from("affiliate_orders")
+      .select("shopify_order_id")
+      .eq("shop_id", shop.id)
+      .eq("payout_status", "paid");
+
+    const paidOrderIds = new Set(
+      (paidOrders || []).map((o) => String(o.shopify_order_id))
+    );
+
     for (const a of affiliates || []) {
-      if (a.discount_code) {
-        const rate =
-          a.commission_rate !== null && a.commission_rate !== undefined
-            ? Number(a.commission_rate)
-            : 10;
-        codeMap.set(String(a.discount_code).trim().toUpperCase(), {
-          id: a.id,
-          commission_rate: Number.isFinite(rate) ? rate : 10,
-        });
-      }
+      if (!a.discount_code) continue;
+      const rate =
+        a.commission_rate !== null && a.commission_rate !== undefined
+          ? Number(a.commission_rate)
+          : defaultRate;
+      codeMap.set(String(a.discount_code).trim().toUpperCase(), {
+        id: a.id as string,
+        commission_rate: Number.isFinite(rate) ? rate : defaultRate,
+      });
     }
 
-    async function syncDiscountCodesToAffiliates(): Promise<number> {
+    const syncDiscountCodesToAffiliates = async (): Promise<number> => {
       const discoveredCodes = new Set<string>();
       let cursor: string | null = null;
       let hasNextPage = true;
 
-      const graphqlUrl = `https://${domain}/admin/api/2026-10/graphql.json`;
+      const graphqlUrl = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
       const query = `
         query GetDiscountCodes($cursor: String) {
           discountNodes(first: 250, after: $cursor) {
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
+            pageInfo { hasNextPage endCursor }
             nodes {
               discount {
                 ... on DiscountCodeBasic {
                   title
-                  codes(first: 50) {
-                    nodes {
-                      code
-                    }
-                  }
+                  codes(first: 50) { nodes { code } }
                 }
                 ... on DiscountCodeBxgy {
                   title
-                  codes(first: 50) {
-                    nodes {
-                      code
-                    }
-                  }
+                  codes(first: 50) { nodes { code } }
                 }
                 ... on DiscountCodeFreeShipping {
                   title
-                  codes(first: 50) {
-                    nodes {
-                      code
-                    }
-                  }
+                  codes(first: 50) { nodes { code } }
                 }
               }
             }
           }
         }
       `;
+
+      type DiscountNode = {
+        discount?: {
+          codes?: { nodes?: Array<{ code?: string }> };
+        };
+      };
+      type DiscountNodesResponse = {
+        data?: {
+          discountNodes?: {
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            nodes?: DiscountNode[];
+          } | null;
+        };
+      };
 
       while (hasNextPage) {
         const gqlRes: Response = await fetch(graphqlUrl, {
@@ -238,7 +184,7 @@ export async function POST(req: NextRequest) {
         });
 
         if (!gqlRes.ok) break;
-        const gqlJson = await gqlRes.json();
+        const gqlJson = (await gqlRes.json()) as DiscountNodesResponse;
         const conn = gqlJson?.data?.discountNodes;
         if (!conn) break;
 
@@ -254,46 +200,45 @@ export async function POST(req: NextRequest) {
         cursor = conn.pageInfo?.endCursor || null;
       }
 
-      const rowsToInsert: Record<string, any>[] = [];
+      const rowsToInsert: Record<string, unknown>[] = [];
       const seenUpper = new Set<string>();
 
-      for (const rawCode of discoveredCodes) {
+      for (const rawCode of Array.from(discoveredCodes)) {
         const upperCode = rawCode.toUpperCase();
         if (codeMap.has(upperCode) || seenUpper.has(upperCode)) continue;
         seenUpper.add(upperCode);
 
         const slug = upperCode.toLowerCase().replace(/[^a-z0-9._-]/g, "");
-        const tempEmail = `${slug || "affiliate"}-${Math.random().toString(36).slice(2, 6)}@pending.eze-health.com`;
-        const tempPassword = `Eze#${Math.random().toString(36).slice(2, 8)}1`;
-        const defaultRate = 10;
+        const tempEmail = `${slug || "affiliate"}-${String(shop.id).slice(
+          0,
+          6
+        )}-${Math.random().toString(36).slice(2, 6)}@pending.affiliate-app.local`;
+        const tempPassword = `Aff#${Math.random().toString(36).slice(2, 8)}1`;
 
-        let authUserId: string | null = null;
-        try {
-          const { data: authCreated } =
-            await supabaseAdmin.auth.admin.createUser({
-              email: tempEmail,
-              password: tempPassword,
-              email_confirm: true,
-            });
-          authUserId = authCreated?.user?.id || null;
-        } catch {
-          authUserId = null;
-        }
+        const { data: authCreated, error: createErr } =
+          await ctx.supabaseAdmin.auth.admin.createUser({
+            email: tempEmail,
+            password: tempPassword,
+            email_confirm: true,
+          });
 
-        const row: Record<string, any> = {
+        if (createErr || !authCreated?.user) continue;
+
+        rowsToInsert.push({
+          id: authCreated.user.id,
+          shop_id: shop.id,
           name: rawCode,
           email: tempEmail,
           discount_code: upperCode,
           commission_rate: defaultRate,
           role: "affiliate",
-        };
-        if (authUserId) row.id = authUserId;
-        rowsToInsert.push(row);
+          plain_password: tempPassword,
+        });
       }
 
       if (rowsToInsert.length === 0) return 0;
 
-      const { data: insertedAffs, error: insErr } = await supabaseAdmin
+      const { data: insertedAffs, error: insErr } = await ctx.supabaseAdmin
         .from("affiliates")
         .insert(rowsToInsert)
         .select("id, discount_code, commission_rate");
@@ -301,32 +246,31 @@ export async function POST(req: NextRequest) {
       if (insErr || !insertedAffs) return 0;
 
       for (const a of insertedAffs) {
-        if (a.discount_code) {
-          const rate =
-            a.commission_rate !== null && a.commission_rate !== undefined
-              ? Number(a.commission_rate)
-              : 10;
-          codeMap.set(String(a.discount_code).trim().toUpperCase(), {
-            id: a.id,
-            commission_rate: Number.isFinite(rate) ? rate : 10,
-          });
-        }
+        if (!a.discount_code) continue;
+        const rate =
+          a.commission_rate !== null && a.commission_rate !== undefined
+            ? Number(a.commission_rate)
+            : defaultRate;
+        codeMap.set(String(a.discount_code).trim().toUpperCase(), {
+          id: a.id as string,
+          commission_rate: Number.isFinite(rate) ? rate : defaultRate,
+        });
       }
 
       return insertedAffs.length;
-    }
+    };
 
     const newlyImportedAffiliatesCount = await syncDiscountCodesToAffiliates();
 
     let nextUrl: string | null =
-      `https://${domain}/admin/api/2026-10/orders.json?status=any&limit=250`;
+      `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/orders.json?status=any&limit=250`;
 
     let totalFetched = 0;
     let syncedCount = 0;
     const unmatchedCodesCount: Record<string, number> = {};
 
     while (nextUrl) {
-      const res: Response = await fetchShopifyWithRetry(nextUrl, token);
+      const res = await fetchShopifyWithRetry(nextUrl, token);
       await sleep(200);
 
       if (!res.ok) {
@@ -338,12 +282,14 @@ export async function POST(req: NextRequest) {
       }
 
       const json = await res.json();
-      const ordersList: any[] = json?.orders || [];
+      const ordersList: ShopifyOrderLike[] = json?.orders || [];
       totalFetched += ordersList.length;
 
-      const batchToUpsert: any[] = [];
+      const batchToUpsert: Record<string, unknown>[] = [];
 
       for (const order of ordersList) {
+        if (paidOrderIds.has(String(order.id))) continue;
+
         const codes = extractOrderCodes(order);
         if (codes.length === 0) continue;
 
@@ -356,24 +302,25 @@ export async function POST(req: NextRequest) {
         }
 
         const aff = codeMap.get(matchedCode)!;
-        const status = mapOrderStatus(order);
+        const status = mapShopifyOrderStatus(order);
         const totalPrice = parseFloat(
           String(order?.subtotal_price ?? order?.total_price ?? "0")
         );
         const safeTotal = Number.isFinite(totalPrice) ? totalPrice : 0;
+        const commissionAmount = computeOrderCommission(
+          safeTotal,
+          aff.commission_rate,
+          status
+        );
 
-        const commissionAmount =
-          status === "paid"
-            ? Number(((safeTotal * aff.commission_rate) / 100).toFixed(2))
-            : 0;
-
-        const items = (order?.line_items || []).map((item: any) => ({
+        const items = (order?.line_items || []).map((item) => ({
           title: item?.title || "منتج",
           quantity: Number(item?.quantity || 1),
           price: String(item?.price ?? "0"),
         }));
 
         batchToUpsert.push({
+          shop_id: shop.id,
           shopify_order_id: String(order.id),
           order_number: String(order.name || order.order_number || order.id),
           affiliate_id: aff.id,
@@ -382,13 +329,16 @@ export async function POST(req: NextRequest) {
           commission_amount: commissionAmount,
           status,
           created_at: order.created_at || new Date().toISOString(),
+          updated_at: new Date().toISOString(),
         });
       }
 
       if (batchToUpsert.length > 0) {
-        const { error: upErr } = await supabaseAdmin
+        const { error: upErr } = await ctx.supabaseAdmin
           .from("affiliate_orders")
-          .upsert(batchToUpsert, { onConflict: "shopify_order_id" });
+          .upsert(batchToUpsert, {
+            onConflict: "shop_id,shopify_order_id",
+          });
 
         if (upErr) {
           return NextResponse.json({ error: upErr.message }, { status: 500 });
@@ -404,6 +354,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const now = new Date().toISOString();
+    await ctx.supabaseAdmin
+      .from("shops")
+      .update({
+        last_sync_at: now,
+        last_connection_at: now,
+        integration_status: "connected",
+        last_connection_error: null,
+      })
+      .eq("id", shop.id);
+
     return NextResponse.json({
       success: true,
       totalFetched,
@@ -411,10 +372,9 @@ export async function POST(req: NextRequest) {
       newlyImportedAffiliatesCount,
       unmatchedCodesCount,
     });
-  } catch (err: any) {
-    return NextResponse.json(
-      { error: err?.message || "حدث خطأ أثناء المزامنة" },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "حدث خطأ أثناء المزامنة";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

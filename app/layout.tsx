@@ -9,7 +9,7 @@ const cairo = Cairo({
 });
 
 export const metadata: Metadata = {
-  title: "EZE-HEALTH | Affiliate Dashboard",
+  title: "System Affiliate Dashboard",
   description: "لوحة تحكم متابعة مبيعات وعمولات التسويق بالعمولة",
 };
 
@@ -20,7 +20,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ar" dir="rtl" className={cairo.variable}>
-      <body className="font-sans min-h-screen bg-slate-50 text-slate-900">
+      <body className="font-sans min-h-screen bg-[#05070b] text-slate-100 antialiased">
         {children}
       </body>
     </html>

@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClient as createAdminClient } from "@supabase/supabase-js";
-import { createClient } from "@/lib/supabase/server";
+import { getAuthenticatedAdminShop } from "@/lib/adminShop";
 
 function generatePassword(length = 10) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#";
@@ -12,33 +11,15 @@ function generatePassword(length = 10) {
 }
 
 export async function POST() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "غير مصرح" }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from("affiliates")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "admin") {
+  const ctx = await getAuthenticatedAdminShop();
+  if (!ctx || !ctx.shopId) {
     return NextResponse.json({ error: "غير مصرح" }, { status: 403 });
   }
 
-  const supabaseAdmin = createAdminClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
-
-  const { data: missingAffs, error } = await supabaseAdmin
+  const { data: missingAffs, error } = await ctx.supabaseAdmin
     .from("affiliates")
     .select("id, email, discount_code, plain_password")
+    .eq("shop_id", ctx.shopId)
     .eq("role", "affiliate")
     .or("plain_password.is.null,plain_password.eq.");
 
@@ -50,16 +31,17 @@ export async function POST() {
   for (const aff of missingAffs || []) {
     const newPass = generatePassword(10);
 
-    const { error: authErr } = await supabaseAdmin.auth.admin.updateUserById(
+    const { error: authErr } = await ctx.supabaseAdmin.auth.admin.updateUserById(
       aff.id,
       { password: newPass }
     );
 
     if (!authErr) {
-      const { error: dbErr } = await supabaseAdmin
+      const { error: dbErr } = await ctx.supabaseAdmin
         .from("affiliates")
         .update({ plain_password: newPass })
-        .eq("id", aff.id);
+        .eq("id", aff.id)
+        .eq("shop_id", ctx.shopId);
 
       if (!dbErr) updatedCount++;
     }

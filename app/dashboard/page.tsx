@@ -20,6 +20,7 @@ import {
   MessageCircle,
   ArrowUpDown,
 } from "lucide-react";
+import { computeUsageReward } from "@/lib/usageRewards";
 
 type OrderItem = {
   title: string;
@@ -59,6 +60,8 @@ type AffiliateGift = {
 type UsagePayoutRecord = {
   id: string;
   amount: number;
+  year?: number | null;
+  month?: number | null;
   paid_at?: string | null;
   created_at?: string;
 };
@@ -84,6 +87,7 @@ type ShippingInfo = {
 
 type Profile = {
   id: string;
+  shop_id?: string | null;
   name: string;
   email: string;
   discount_code: string;
@@ -147,10 +151,28 @@ const EGYPT_GOVERNORATES = [
   "سوهاج",
 ];
 
-function buildDefaultAffiliateLink(code: string): string {
+function normalizeStoreBase(raw?: string | null): string {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  const withProtocol = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  try {
+    return new URL(withProtocol).origin;
+  } catch {
+    return "";
+  }
+}
+
+function buildDefaultAffiliateLink(
+  code: string,
+  storeBase?: string | null
+): string {
   const cleanCode = code.trim().toLowerCase();
   if (!cleanCode) return "";
-  return `https://eze-health.com/discount/${cleanCode}`;
+  const base =
+    normalizeStoreBase(storeBase) ||
+    normalizeStoreBase(process.env.NEXT_PUBLIC_DEFAULT_STORE_URL);
+  if (!base) return "";
+  return `${base}/discount/${cleanCode}`;
 }
 
 function toCairoDateStr(dateInput: string | Date): string {
@@ -199,6 +221,8 @@ export default function AffiliateDashboard() {
   const supabase = useMemo(() => createClient(), []);
 
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [shopBrand, setShopBrand] = useState("System Affiliate Dashboard");
+  const [storeBase, setStoreBase] = useState("");
   const [orders, setOrders] = useState<Order[]>([]);
   const [bonuses, setBonuses] = useState<Bonus[]>([]);
   const [gifts, setGifts] = useState<AffiliateGift[]>([]);
@@ -259,6 +283,25 @@ export default function AffiliateDashboard() {
     if (prof) {
       const p = prof as Profile;
       setProfile(p);
+
+      if (p.shop_id) {
+        const { data: shopRow } = await supabase
+          .from("shops")
+          .select("shop_name, shop_domain, store_url")
+          .eq("id", p.shop_id)
+          .maybeSingle();
+        if (shopRow) {
+          setShopBrand(
+            (shopRow.shop_name as string) || "System Affiliate Dashboard"
+          );
+          setStoreBase(
+            (shopRow.store_url as string) ||
+              (shopRow.shop_domain as string) ||
+              ""
+          );
+        }
+      }
+
       const existingMethods = normalizePaymentMethods(p.payment_info ?? null);
       setPaymentMethods(
         existingMethods.length > 0
@@ -365,7 +408,7 @@ export default function AffiliateDashboard() {
       const res = await fetch("/api/affiliate/payment-info", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ payment_methods: cleanedMethods }),
+        body: JSON.stringify({ payment_info: cleanedMethods }),
       });
       const data = await res.json();
       if (res.ok) {
@@ -431,24 +474,17 @@ export default function AffiliateDashboard() {
     [gifts, isInDateRange]
   );
 
-  const rangeUsagePayouts = useMemo(
-    () =>
-      usagePayouts.filter((p) => {
-        const dt = p.paid_at || p.created_at;
-        return dt ? isInDateRange(dt) : true;
-      }),
-    [usagePayouts, isInDateRange]
-  );
-
   const stats = useMemo(() => {
     const totalOrdersCount = rangeOrders.length;
-    const completedTiers = Math.floor(totalOrdersCount / USAGE_TIER_STEP);
-    const usageRewardAmount = completedTiers * USAGE_TIER_REWARD;
-    const remainderInCurrentTier = totalOrdersCount % USAGE_TIER_STEP;
-    const remainingToNextTier =
-      remainderInCurrentTier === 0
-        ? USAGE_TIER_STEP
-        : USAGE_TIER_STEP - remainderInCurrentTier;
+    const usage = computeUsageReward(
+      rangeOrders,
+      usagePayouts,
+      fromDate,
+      toDate
+    );
+    const usageRewardAmount = usage.remaining;
+    const completedTiers = usage.completedTiers;
+    const remainingToNextTier = usage.remainingToNextTier;
 
     const delivered = rangeOrders.filter((o) => o.status === "paid");
     const shipping = rangeOrders.filter((o) => o.status === "pending");
@@ -478,10 +514,7 @@ export default function AffiliateDashboard() {
       .filter((b) => b.status === "paid")
       .reduce((s, b) => s + Number(b.amount), 0);
 
-    const paidUsageReward = rangeUsagePayouts.reduce(
-      (s, p) => s + Number(p.amount || 0),
-      0
-    );
+    const paidUsageReward = usage.paid;
 
     const totalPaidOut = paidComm + paidBonus + paidUsageReward;
     const grandTotal = usageRewardAmount + unpaidComm + unpaidBonus;
@@ -490,6 +523,10 @@ export default function AffiliateDashboard() {
       totalOrdersCount,
       completedTiers,
       usageRewardAmount,
+      usageEarned: usage.earned,
+      usagePaid: usage.paid,
+      usageCompletedTiers: usage.completedTiers,
+      usageRemainingToNextTier: usage.remainingToNextTier,
       remainingToNextTier,
       deliveredCount: delivered.length,
       shippingCount: shipping.length,
@@ -507,7 +544,14 @@ export default function AffiliateDashboard() {
       giftsCount: rangeGifts.reduce((s, g) => s + Number(g.quantity || 1), 0),
       giftsCost: rangeGifts.reduce((s, g) => s + Number(g.cost), 0),
     };
-  }, [rangeOrders, rangeBonuses, rangeGifts, rangeUsagePayouts]);
+  }, [
+    rangeOrders,
+    rangeBonuses,
+    rangeGifts,
+    usagePayouts,
+    fromDate,
+    toDate,
+  ]);
 
   const visibleOrders = useMemo(() => {
     let list = rangeOrders;
@@ -579,7 +623,7 @@ export default function AffiliateDashboard() {
   const hasShippingInfo = Boolean(profile?.shipping_info?.address);
   const affiliateShareLink =
     profile?.affiliate_link ||
-    buildDefaultAffiliateLink(profile?.discount_code || "");
+    buildDefaultAffiliateLink(profile?.discount_code || "", storeBase);
 
   return (
     <div dir="rtl" className="min-h-screen bg-slate-50 overflow-x-hidden">
@@ -588,8 +632,8 @@ export default function AffiliateDashboard() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/logo.png"
-              alt="EZE-HEALTH"
+              src="/logo.svg"
+              alt={shopBrand}
               className="h-8 sm:h-9 w-auto object-contain shrink-0"
             />
             <div className="min-w-0">
@@ -883,11 +927,15 @@ export default function AffiliateDashboard() {
               <span className="text-sm font-medium text-violet-400">ج.م</span>
             </p>
             <p className="text-xs text-violet-700 mt-1.5 font-semibold">
-              {stats.completedTiers} شريحة مكتملة • باقي{" "}
+              {stats.usageCompletedTiers} شريحة مكتملة • باقي{" "}
               <span className="font-extrabold">
-                {stats.remainingToNextTier}
+                {stats.usageRemainingToNextTier}
               </span>{" "}
               استخدام للشريحة الجاية (+100 ج.م)
+            </p>
+            <p className="text-[11px] text-violet-600/80 mt-1 font-semibold">
+              المستحق: {stats.usageEarned.toLocaleString()} ج.م • تم صرفه:{" "}
+              {stats.usagePaid.toLocaleString()} ج.م
             </p>
           </div>
 
@@ -914,7 +962,7 @@ export default function AffiliateDashboard() {
           <div className="bg-white p-5 sm:p-6 rounded-2xl border border-emerald-200 shadow-sm space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-slate-800">
-                عمولات تم صرفها
+                إجمالي ما تم صرفه (عمولات + بونص + مكافآت)
               </span>
               <CheckCircle2 className="w-5 h-5 text-emerald-600" />
             </div>

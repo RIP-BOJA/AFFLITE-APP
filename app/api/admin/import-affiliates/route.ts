@@ -18,9 +18,14 @@ export async function POST(req: NextRequest) {
 
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { data: profile } = await supabase
+  const supabaseAdmin = createAdminClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!
+  );
+
+  const { data: profile } = await supabaseAdmin
     .from("affiliates")
-    .select("role")
+    .select("role, shop_id")
     .eq("id", user.id)
     .single();
 
@@ -28,15 +33,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  let shopId = profile.shop_id;
+  if (!shopId) {
+    const { data: shop } = await supabaseAdmin
+      .from("shops")
+      .select("id")
+      .eq("owner_id", user.id)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    shopId = shop?.id ?? null;
+  }
+
+  if (!shopId) {
+    return NextResponse.json(
+      { error: "يجب ربط أو إعداد المتجر أولاً قبل استيراد المسوّقين" },
+      { status: 400 }
+    );
+  }
+
   const { rows } = (await req.json()) as { rows: ImportRow[] };
   if (!Array.isArray(rows) || rows.length === 0) {
     return NextResponse.json({ error: "الملف فارغ" }, { status: 400 });
   }
-
-  const supabaseAdmin = createAdminClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
 
   let created = 0;
   const errors: string[] = [];
@@ -67,14 +86,17 @@ export async function POST(req: NextRequest) {
 
     const { error: dbErr } = await supabaseAdmin.from("affiliates").insert({
       id: authData.user.id,
+      shop_id: shopId,
       name,
       email,
       role: "affiliate",
       discount_code: discountCode,
       commission_rate: rate,
+      plain_password: defaultPassword,
     });
 
     if (dbErr) {
+      await supabaseAdmin.auth.admin.deleteUser(authData.user.id);
       errors.push(`${email}: ${dbErr.message}`);
       continue;
     }
